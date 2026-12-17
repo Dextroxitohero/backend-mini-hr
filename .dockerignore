@@ -1,0 +1,23 @@
+# Contexto mínimo para las imágenes de apps/*/Dockerfile.
+node_modules
+dist
+coverage
+.git
+.github
+.vscode
+.idea
+*.log
+*.tsbuildinfo
+
+# Nunca enviar variables locales ni secretos al contexto de build.
+.env
+.env.*
+
+# No se necesitan para compilar ni ejecutar.
+docs
+README.md
+**/*.spec.ts
+jest.config.ts
+eslint.config.mjs
+.prettierrc
+.editorconfig
