@@ -1,0 +1,196 @@
+/**
+ * Descriptores de variables de entorno.
+ *
+ * Reglas:
+ * - Un campo sin `default` es obligatorio.
+ * - Los secretos nunca aceptan `default` (no existe la opción en su tipo) y
+ *   sus valores jamás aparecen en mensajes de error.
+ * - Los mensajes de error tampoco incluyen el valor recibido de campos no
+ *   secretos: se describe la regla incumplida, no el contenido.
+ */
+export class FieldError extends Error {}
+
+export interface FieldSpec<T, R extends boolean = boolean> {
+  readonly description: string;
+  readonly secret: boolean;
+  /** Valor por defecto documentable; `undefined` si el campo es obligatorio u opcional sin default. */
+  readonly defaultValue: T | undefined;
+  /** Si es `false`, la ausencia del valor no es error y el campo vale `undefined`. */
+  readonly required: R;
+  parse(raw: string): T;
+}
+
+type FieldOptions<T> = { description: string; default?: T };
+
+function normalize(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+export function readField<T>(
+  spec: FieldSpec<T, boolean>,
+  raw: string | undefined,
+): T | undefined {
+  const value = normalize(raw);
+  if (value === undefined) {
+    if (spec.defaultValue !== undefined) return spec.defaultValue;
+    if (spec.required)
+      throw new FieldError('es obligatoria y no está definida');
+    return undefined;
+  }
+  return spec.parse(value);
+}
+
+/** Puerto TCP entero en 1..65535. */
+export function port(options: FieldOptions<number>): FieldSpec<number, true> {
+  const check = (n: number): number => {
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+      throw new FieldError('debe ser un entero entre 1 y 65535');
+    }
+    return n;
+  };
+  if (options.default !== undefined) check(options.default);
+  return {
+    description: options.description,
+    secret: false,
+    required: true,
+    defaultValue: options.default,
+    parse(raw) {
+      if (!/^\d+$/.test(raw)) {
+        throw new FieldError('debe ser un entero entre 1 y 65535');
+      }
+      return check(Number(raw));
+    },
+  };
+}
+
+/** Uno de los valores permitidos (comparación exacta). */
+export function oneOf<const V extends readonly string[]>(
+  values: V,
+  options: FieldOptions<V[number]>,
+): FieldSpec<V[number], true> {
+  return {
+    description: options.description,
+    secret: false,
+    required: true,
+    defaultValue: options.default,
+    parse(raw) {
+      if (!isOneOf(values, raw)) {
+        throw new FieldError(`debe ser uno de: ${values.join(', ')}`);
+      }
+      return raw;
+    },
+  };
+}
+
+/** URL absoluta con protocolo permitido. No admite credenciales embebidas (usa `secretUrl`). */
+export function url(
+  options: FieldOptions<string> & { protocols: readonly string[] },
+): FieldSpec<string, true> {
+  return {
+    description: options.description,
+    secret: false,
+    required: true,
+    defaultValue: options.default,
+    parse(raw) {
+      const parsed = parseUrl(raw, options.protocols);
+      if (parsed.username || parsed.password) {
+        throw new FieldError(
+          'no debe contener credenciales; decláralas como secreto',
+        );
+      }
+      return raw;
+    },
+  };
+}
+
+const PLACEHOLDER =
+  /^(changeme|change[-_]?me|secret|password|passw(or)?d|example|test|todo|x+|\*+|<.*>|\$\{.*\})$/i;
+const PLACEHOLDER_FRAGMENT = /(change[-_]?me|replace[-_]?me|your[-_]?secret)/i;
+
+function assertNotPlaceholder(raw: string): void {
+  if (PLACEHOLDER.test(raw) || PLACEHOLDER_FRAGMENT.test(raw)) {
+    throw new FieldError('parece un valor de ejemplo; define un secreto real');
+  }
+}
+
+/** Secreto opaco (token, clave). Obligatorio, sin default, longitud mínima. */
+export function secret(options: {
+  description: string;
+  minLength?: number;
+}): FieldSpec<string, true> {
+  const minLength = options.minLength ?? 32;
+  return {
+    description: options.description,
+    secret: true,
+    required: true,
+    defaultValue: undefined,
+    parse(raw) {
+      assertNotPlaceholder(raw);
+      if (raw.length < minLength) {
+        throw new FieldError(`debe tener al menos ${minLength} caracteres`);
+      }
+      return raw;
+    },
+  };
+}
+
+/** URL que puede incluir credenciales (p. ej. cadena de conexión). Se trata como secreto. */
+export function secretUrl(options: {
+  description: string;
+  protocols: readonly string[];
+}): FieldSpec<string, true> {
+  return {
+    description: options.description,
+    secret: true,
+    required: true,
+    defaultValue: undefined,
+    parse(raw) {
+      assertNotPlaceholder(raw);
+      parseUrl(raw, options.protocols);
+      return raw;
+    },
+  };
+}
+
+/**
+ * Zona horaria del proceso. Política de servidores en UTC (spec 01-foundation,
+ * regla 5): si `TZ` está definida debe ser UTC. Ausente es válido.
+ */
+export function utcTimeZone(): FieldSpec<'UTC' | 'Etc/UTC', false> {
+  const allowed = ['UTC', 'Etc/UTC'] as const;
+  return {
+    description: 'Zona horaria del proceso; si se define debe ser UTC.',
+    secret: false,
+    required: false,
+    defaultValue: undefined,
+    parse(raw) {
+      if (!(allowed as readonly string[]).includes(raw)) {
+        throw new FieldError('debe ser UTC (servidores en UTC)');
+      }
+      return raw as 'UTC' | 'Etc/UTC';
+    },
+  };
+}
+
+function isOneOf<const V extends readonly string[]>(
+  values: V,
+  raw: string,
+): raw is V[number] {
+  return (values as readonly string[]).includes(raw);
+}
+
+function parseUrl(raw: string, protocols: readonly string[]): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new FieldError('debe ser una URL absoluta válida');
+  }
+  const protocol = parsed.protocol.replace(/:$/, '');
+  if (!protocols.includes(protocol)) {
+    throw new FieldError(`debe usar protocolo ${protocols.join(' o ')}`);
+  }
+  return parsed;
+}
