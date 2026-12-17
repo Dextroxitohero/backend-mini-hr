@@ -25,7 +25,9 @@
       "@app/common": ["./libs/common/src"],
       "@app/common/*": ["./libs/common/src/*"],
       "@app/config": ["./libs/config/src"],
-      "@app/config/*": ["./libs/config/src/*"]
+      "@app/config/*": ["./libs/config/src/*"],
+      "@app/queue": ["./libs/queue/src"],
+      "@app/queue/*": ["./libs/queue/src/*"]
     }
   },
   "include": ["apps/**/*.ts", "libs/**/*.ts", "*.ts"],
