@@ -8,7 +8,7 @@ Las specs, el backlog y las decisiones (ADR) viven en el repo `checador` (SDD + 
 | `apps/gateway` | Gateway REST: único punto de entrada del frontend (routing en BE-01-003). |
 | `apps/api` | API interna modular; cada módulo de dominio en `apps/api/src/modules/<modulo>` (P1+). |
 | `apps/worker` | Worker sin HTTP público; consume colas BullMQ (requiere `REDIS_URL`). |
-| `libs/common` | Política de fechas UTC/civil/IANA (BE-01-013, ver `docs/datetime-policy.md`); errores, request-id y logging en BE-01-004. Alias `@app/common`. |
+| `libs/common` | `X-Request-Id` + contexto por petición, logs JSON con redacción de secretos y envelope de error del contrato (BE-01-004); política de fechas UTC/civil/IANA (BE-01-013, `docs/datetime-policy.md`). Alias `@app/common`. |
 | `libs/config` | Configuración tipada (BE-01-002). Alias `@app/config`. |
 | `libs/queue` | Redis + BullMQ: 5 intentos con backoff exponencial (2/4/8/16 s) y DLQ `<cola>.dlq` con listar/reprocesar/descartar (BE-01-010). Alias `@app/queue`. |
 
