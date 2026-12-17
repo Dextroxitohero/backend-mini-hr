@@ -1,0 +1,67 @@
+# mini-hr-backend — Docker Compose de DESARROLLO (BE-01-008)
+#
+# Solo infraestructura local: PostgreSQL y Redis. Las apps corren con npm
+# (npm run start:gateway, etc.). No usar este archivo en staging/producción.
+#
+# Credenciales: solo desde `.env` local (no versionado). Copia `.env.example`
+# a `.env` y define POSTGRES_PASSWORD y REDIS_PASSWORD; sin ellas Compose se
+# niega a arrancar. Puertos publicados solo en 127.0.0.1.
+#
+#   docker compose up -d        # levantar
+#   docker compose ps           # ver estado/healthchecks
+#   docker compose down         # detener (conserva datos)
+#   docker compose down -v      # detener y BORRAR datos locales
+
+name: mini-hr-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Define POSTGRES_USER en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env (no se versiona)}
+      POSTGRES_DB: ${POSTGRES_DB:?Define POSTGRES_DB en .env}
+      # Sin método "trust": autenticación por contraseña también en local.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      # PostgreSQL 18+: el volumen se monta en /var/lib/postgresql.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -h 127.0.0.1']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env (no se versiona)}
+      # Para que redis-cli del healthcheck se autentique sin pasar -a.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Define REDIS_PASSWORD en .env (no se versiona)}
+      TZ: UTC
+    # La contraseña llega por variable, no se escribe en este archivo.
+    # AOF activado para no perder jobs de BullMQ entre reinicios locales.
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes
+    ports:
+      - '127.0.0.1:${REDIS_PORT:-6379}:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  redis-data:
