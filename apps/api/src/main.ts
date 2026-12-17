@@ -1,15 +1,15 @@
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { resolvePort } from '@app/config';
+import { apiConfigSchema, loadConfig, loadEnvFile } from '@app/config';
 import { ApiModule } from './api.module';
 
-const DEV_PORT = 3001;
-
 async function bootstrap(): Promise<void> {
-  const port = resolvePort(process.env.API_PORT, DEV_PORT, 'API_PORT');
+  loadEnvFile();
+  // Fail-fast: configuración inválida o secreto ausente impide arrancar.
+  const config = loadConfig(apiConfigSchema);
   const app = await NestFactory.create(ApiModule);
   app.enableShutdownHooks();
-  await app.listen(port);
+  await app.listen(config.API_PORT);
 }
 
 bootstrap().catch((error: unknown) => {

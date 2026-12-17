@@ -31,4 +31,16 @@ npm run start:api      # API_PORT (dev: 3001)
 npm run start:worker
 ```
 
-Variables de entorno: ver `.env.example` (sin secretos). Copia a `.env` local, que no se versiona.
+## Configuración
+
+Cada app valida su configuración al arrancar con `loadConfig` de `@app/config` (esquemas en
+`libs/config/src/app-schemas.ts`). Es fail-fast: si falta una variable obligatoria o un valor es
+inválido, la app termina con exit 1 y lista los problemas **sin mostrar valores**.
+
+- `NODE_ENV` es obligatoria (`development | test | staging | production`).
+- `TZ`, si se define, debe ser UTC.
+- Los secretos (`secret()`, `secretUrl()`) no admiten default, exigen longitud mínima y rechazan
+  placeholders como `changeme`.
+
+Desarrollo: copia `.env.example` a `.env` (no versionado); cada app lo carga si existe, sin
+sobrescribir variables ya definidas. En staging/producción las variables vienen del entorno.

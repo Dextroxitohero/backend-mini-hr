@@ -1,15 +1,15 @@
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { resolvePort } from '@app/config';
+import { gatewayConfigSchema, loadConfig, loadEnvFile } from '@app/config';
 import { GatewayModule } from './gateway.module';
 
-const DEV_PORT = 3000;
-
 async function bootstrap(): Promise<void> {
-  const port = resolvePort(process.env.GATEWAY_PORT, DEV_PORT, 'GATEWAY_PORT');
+  loadEnvFile();
+  // Fail-fast: configuración inválida o secreto ausente impide arrancar.
+  const config = loadConfig(gatewayConfigSchema);
   const app = await NestFactory.create(GatewayModule);
   app.enableShutdownHooks();
-  await app.listen(port);
+  await app.listen(config.GATEWAY_PORT);
 }
 
 bootstrap().catch((error: unknown) => {
