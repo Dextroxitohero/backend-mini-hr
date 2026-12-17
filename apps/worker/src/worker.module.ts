@@ -1,10 +1,21 @@
-import { Module } from '@nestjs/common';
+import { DynamicModule, Module } from '@nestjs/common';
+import type { WorkerConfig } from '@app/config';
+import { QueueModule } from '@app/queue';
 import { WorkerLifecycleService } from './worker-lifecycle.service';
 
 /**
- * Módulo raíz del Worker (sin HTTP público). Colas BullMQ: BE-01-010.
+ * Módulo raíz del Worker (sin HTTP público). Conecta BullMQ a Redis con la
+ * política de reintentos/DLQ de `@app/queue`. Los processors de cada dominio
+ * (p. ej. correo, 07-notifications) se registran aquí con
+ * `QueueModule.registerQueue(...)`.
  */
-@Module({
-  providers: [WorkerLifecycleService],
-})
-export class WorkerModule {}
+@Module({})
+export class WorkerModule {
+  static register(config: Pick<WorkerConfig, 'REDIS_URL'>): DynamicModule {
+    return {
+      module: WorkerModule,
+      imports: [QueueModule.forRoot({ redisUrl: config.REDIS_URL })],
+      providers: [WorkerLifecycleService],
+    };
+  }
+}

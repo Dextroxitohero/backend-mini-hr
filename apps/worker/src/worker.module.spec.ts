@@ -3,6 +3,9 @@ import { Test } from '@nestjs/testing';
 import { WorkerLifecycleService } from './worker-lifecycle.service';
 import { WorkerModule } from './worker.module';
 
+// URL sintética: sin colas registradas, BullMQ no abre conexión a Redis.
+const config = { REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0' };
+
 describe('WorkerModule', () => {
   beforeAll(() => {
     Logger.overrideLogger(false);
@@ -12,9 +15,9 @@ describe('WorkerModule', () => {
     Logger.overrideLogger(['log', 'error', 'warn', 'debug', 'verbose']);
   });
 
-  it('compila el módulo raíz sin HTTP', async () => {
+  it('compila el módulo raíz con QueueModule y sin HTTP', async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [WorkerModule],
+      imports: [WorkerModule.register(config)],
     }).compile();
 
     expect(moduleRef.get(WorkerModule)).toBeInstanceOf(WorkerModule);
@@ -23,7 +26,7 @@ describe('WorkerModule', () => {
 
   it('queda activo al iniciar y libera el event loop al cerrar', async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [WorkerModule],
+      imports: [WorkerModule.register(config)],
     }).compile();
     await moduleRef.init();
 

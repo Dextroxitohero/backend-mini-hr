@@ -8,8 +8,9 @@ import {
 /**
  * Mantiene vivo el proceso del Worker hasta recibir una señal de apagado.
  *
- * Placeholder hasta BE-01-010: cuando existan consumidores BullMQ, ellos
- * mantendrán el event loop activo y este servicio podrá eliminarse.
+ * Placeholder: BE-01-010 dejó la conexión BullMQ lista, pero aún no hay
+ * processors de dominio. Cuando exista el primero, él mantendrá vivo el
+ * event loop y este servicio podrá eliminarse.
  */
 @Injectable()
 export class WorkerLifecycleService

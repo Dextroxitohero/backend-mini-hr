@@ -1,4 +1,4 @@
-import { oneOf, port, utcTimeZone } from './fields';
+import { oneOf, port, secretUrl, utcTimeZone } from './fields';
 import type { ConfigOf } from './load-config';
 
 export const NODE_ENVS = [
@@ -37,9 +37,14 @@ export const apiConfigSchema = {
   }),
 } as const;
 
-/** El Worker no expone HTTP. Redis/BullMQ se agregan en BE-01-010. */
+/** El Worker no expone HTTP. Consume colas BullMQ en Redis (BE-01-010). */
 export const workerConfigSchema = {
   ...baseConfigSchema,
+  REDIS_URL: secretUrl({
+    protocols: ['redis', 'rediss'],
+    description:
+      'Conexión a Redis para BullMQ (redis[s]://[usuario]:contraseña@host:puerto/db). Secreto.',
+  }),
 } as const;
 
 export type GatewayConfig = ConfigOf<typeof gatewayConfigSchema>;

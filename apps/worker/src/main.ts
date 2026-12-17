@@ -6,8 +6,10 @@ import { WorkerModule } from './worker.module';
 async function bootstrap(): Promise<void> {
   loadEnvFile();
   // Fail-fast: configuración inválida o secreto ausente impide arrancar.
-  loadConfig(workerConfigSchema);
-  const app = await NestFactory.createApplicationContext(WorkerModule);
+  const config = loadConfig(workerConfigSchema);
+  const app = await NestFactory.createApplicationContext(
+    WorkerModule.register(config),
+  );
   app.enableShutdownHooks();
   await app.init();
 }
