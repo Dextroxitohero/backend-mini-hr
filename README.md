@@ -8,7 +8,7 @@ Las specs, el backlog y las decisiones (ADR) viven en el repo `checador` (SDD + 
 | `apps/gateway` | Gateway REST: único punto de entrada del frontend (routing en BE-01-003). |
 | `apps/api` | API interna modular; cada módulo de dominio en `apps/api/src/modules/<modulo>` (P1+). |
 | `apps/worker` | Worker sin HTTP público (colas BullMQ en BE-01-010). |
-| `libs/common` | Errores, request-id, logging (BE-01-004, BE-01-013). Alias `@app/common`. |
+| `libs/common` | Política de fechas UTC/civil/IANA (BE-01-013, ver `docs/datetime-policy.md`); errores, request-id y logging en BE-01-004. Alias `@app/common`. |
 | `libs/config` | Configuración tipada (BE-01-002). Alias `@app/config`. |
 
 Reglas de frontera (ADR-002): una app nunca importa código de otra app (lo verifica
