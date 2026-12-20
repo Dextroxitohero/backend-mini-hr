@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   HttpErrorFilter,
   JsonLogger,
@@ -7,6 +8,7 @@ import {
 } from '@app/common';
 import { gatewayConfigSchema, loadConfig, loadEnvFile } from '@app/config';
 import { GatewayModule } from './gateway.module';
+import { createApiProxy } from './proxy/api-proxy';
 
 // Logs JSON desde el arranque; los niveles se ajustan al ambiente tras
 // validar la configuración.
@@ -18,9 +20,27 @@ async function bootstrap(): Promise<void> {
   const config = loadConfig(gatewayConfigSchema);
   logger.setLogLevels(logLevelsFor(config.NODE_ENV));
 
-  const app = await NestFactory.create(GatewayModule, { logger });
+  // Sin body parser: el Gateway reenvía el cuerpo en streaming a la API
+  // interna, que es quien lo parsea y valida.
+  const app = await NestFactory.create<NestExpressApplication>(GatewayModule, {
+    logger,
+    bodyParser: false,
+  });
+  app.disable('x-powered-by');
+  // Solo se confía en X-Forwarded-For de los saltos declarados (0 = ninguno).
+  app.set('trust proxy', config.GATEWAY_TRUSTED_PROXY_HOPS);
+
   // Antes que cualquier otra capa: X-Request-Id y contexto para los logs.
   app.use(requestContextMiddleware(logger));
+  // /api/v1/* -> API interna (BE-01-003). El resto sigue a Nest.
+  app.use(
+    createApiProxy({
+      target: config.API_INTERNAL_URL,
+      timeoutMs: config.GATEWAY_PROXY_TIMEOUT_MS,
+      maxBodyBytes: config.GATEWAY_MAX_BODY_BYTES,
+      logger,
+    }),
+  );
   // Toda respuesta 4xx/5xx usa el envelope de error del contrato.
   app.useGlobalFilters(new HttpErrorFilter(logger));
   app.enableShutdownHooks();

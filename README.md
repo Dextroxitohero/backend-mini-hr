@@ -5,7 +5,7 @@ Las specs, el backlog y las decisiones (ADR) viven en el repo `checador` (SDD + 
 
 | Ruta | Rol |
 |---|---|
-| `apps/gateway` | Gateway REST: único punto de entrada del frontend (routing en BE-01-003). |
+| `apps/gateway` | Gateway REST: único punto de entrada del frontend. Reenvía `/api/v1/*` a la API interna en streaming, sanea cabeceras (`x-mini-hr-*` y `X-Forwarded-*` del cliente se descartan) y limita tamaño/tiempo (BE-01-003). |
 | `apps/api` | API interna modular; cada módulo de dominio en `apps/api/src/modules/<modulo>` (P1+). |
 | `apps/worker` | Worker sin HTTP público; consume colas BullMQ (requiere `REDIS_URL`). |
 | `libs/common` | `X-Request-Id` + contexto por petición, logs JSON con redacción de secretos y envelope de error del contrato (BE-01-004); política de fechas UTC/civil/IANA (BE-01-013, `docs/datetime-policy.md`). Alias `@app/common`. |
