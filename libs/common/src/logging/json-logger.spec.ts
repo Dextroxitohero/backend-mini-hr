@@ -84,4 +84,53 @@ describe('JsonLogger', () => {
     expect(logLevelsFor('staging')).not.toContain('verbose');
     expect(logLevelsFor('development')).toContain('debug');
   });
+
+  it('verbose y fatal usan los niveles trace y fatal', () => {
+    const { logger, lines, parsed } = setup(
+      logLevelsFor('development').concat('fatal'),
+    );
+    logger.verbose('detalle');
+    logger.fatal('caída', 'Main');
+    expect(parsed().map((e) => [e.level, e.msg])).toEqual([
+      ['trace', 'detalle'],
+      ['fatal', 'caída'],
+    ]);
+    expect(lines.map((l) => l.level)).toEqual(['verbose', 'fatal']);
+  });
+
+  it('un objeto no serializable produce una línea de reemplazo, sin lanzar', () => {
+    const { logger, parsed } = setup();
+    expect(() =>
+      logger.log({
+        toJSON: () => {
+          throw new Error('no serializable');
+        },
+      }),
+    ).not.toThrow();
+    expect(parsed()).toEqual([
+      {
+        time: '2026-12-17T07:00:00.000Z',
+        level: 'info',
+        service: 'gateway',
+        msg: '[log no serializable]',
+      },
+    ]);
+  });
+
+  it('por defecto escribe en stdout, y error/fatal en stderr', () => {
+    const out = jest.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const err = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const logger = new JsonLogger({ service: 'api' });
+      logger.log('hola');
+      logger.error('mal');
+      logger.fatal('peor');
+      expect(out).toHaveBeenCalledTimes(1);
+      expect(out.mock.calls[0][0]).toMatch(/"msg":"hola"\}\n$/);
+      expect(err).toHaveBeenCalledTimes(2);
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
 });

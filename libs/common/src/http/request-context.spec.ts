@@ -55,4 +55,13 @@ describe('RequestContext', () => {
     expect(seen.sort()).toEqual(['a:a', 'b:b']);
     expect(RequestContext.requestId()).toBeUndefined();
   });
+
+  it('current() devuelve el store completo dentro de la petición', () => {
+    expect(RequestContext.current()).toBeUndefined();
+    const store = { requestId: 'req-store' };
+    RequestContext.run(store, () => {
+      expect(RequestContext.current()).toBe(store);
+    });
+    expect(RequestContext.current()).toBeUndefined();
+  });
 });
