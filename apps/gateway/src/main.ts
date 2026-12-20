@@ -8,6 +8,7 @@ import {
 } from '@app/common';
 import { gatewayConfigSchema, loadConfig, loadEnvFile } from '@app/config';
 import { GatewayModule } from './gateway.module';
+import { openApiGuard } from './openapi/openapi-guard';
 import { createApiProxy } from './proxy/api-proxy';
 
 // Logs JSON desde el arranque; los niveles se ajustan al ambiente tras
@@ -32,6 +33,9 @@ async function bootstrap(): Promise<void> {
 
   // Antes que cualquier otra capa: X-Request-Id y contexto para los logs.
   app.use(requestContextMiddleware(logger));
+  // /api/v1/openapi.json lo sirve la API interna vía el proxy; en producción
+  // el Gateway lo corta antes de reenviarlo (BE-01-005, D-API-3).
+  app.use(openApiGuard(config.NODE_ENV));
   // /api/v1/* -> API interna (BE-01-003). El resto sigue a Nest.
   app.use(
     createApiProxy({
