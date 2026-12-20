@@ -1,4 +1,4 @@
-import { oneOf, port, secretUrl, utcTimeZone } from './fields';
+import { integer, oneOf, port, secretUrl, url, utcTimeZone } from './fields';
 import type { ConfigOf } from './load-config';
 
 export const NODE_ENVS = [
@@ -26,6 +26,32 @@ export const gatewayConfigSchema = {
   GATEWAY_PORT: port({
     default: 3000,
     description: 'Puerto HTTP del Gateway (público).',
+  }),
+  API_INTERNAL_URL: url({
+    protocols: ['http', 'https'],
+    description:
+      'URL base de la API interna a la que el Gateway reenvía /api/v1 (red privada; sin credenciales).',
+  }),
+  GATEWAY_PROXY_TIMEOUT_MS: integer({
+    min: 1_000,
+    max: 120_000,
+    default: 15_000,
+    description:
+      'Tiempo máximo (ms) sin actividad de la API interna antes de responder 502.',
+  }),
+  GATEWAY_MAX_BODY_BYTES: integer({
+    min: 1_024,
+    max: 50 * 1_048_576,
+    default: 1_048_576,
+    description:
+      'Tamaño máximo (bytes) del cuerpo que el Gateway acepta y reenvía; más grande responde 413.',
+  }),
+  GATEWAY_TRUSTED_PROXY_HOPS: integer({
+    min: 0,
+    max: 10,
+    default: 0,
+    description:
+      'Proxies de confianza delante del Gateway (balanceador de la plataforma). 0 = ignorar X-Forwarded-For del cliente.',
   }),
 } as const;
 

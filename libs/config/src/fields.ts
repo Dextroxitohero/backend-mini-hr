@@ -65,6 +65,30 @@ export function port(options: FieldOptions<number>): FieldSpec<number, true> {
   };
 }
 
+/** Entero en [min, max] (límites, timeouts, conteos). */
+export function integer(
+  options: FieldOptions<number> & { min: number; max: number },
+): FieldSpec<number, true> {
+  const message = `debe ser un entero entre ${options.min} y ${options.max}`;
+  const check = (n: number): number => {
+    if (!Number.isSafeInteger(n) || n < options.min || n > options.max) {
+      throw new FieldError(message);
+    }
+    return n;
+  };
+  if (options.default !== undefined) check(options.default);
+  return {
+    description: options.description,
+    secret: false,
+    required: true,
+    defaultValue: options.default,
+    parse(raw) {
+      if (!/^-?\d+$/.test(raw)) throw new FieldError(message);
+      return check(Number(raw));
+    },
+  };
+}
+
 /** Uno de los valores permitidos (comparación exacta). */
 export function oneOf<const V extends readonly string[]>(
   values: V,

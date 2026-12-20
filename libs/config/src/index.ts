@@ -1,6 +1,7 @@
 // Configuración tipada por ambiente con validación fail-fast (BE-01-002).
 export {
   FieldError,
+  integer,
   oneOf,
   port,
   secret,

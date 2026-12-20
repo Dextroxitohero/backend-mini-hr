@@ -1,5 +1,6 @@
 import {
   FieldError,
+  integer,
   oneOf,
   port,
   readField,
@@ -143,5 +144,30 @@ describe('utcTimeZone', () => {
 
   it('rechaza otras zonas', () => {
     expect(() => readField(spec, 'America/Mexico_City')).toThrow('UTC');
+  });
+});
+
+describe('integer', () => {
+  const spec = integer({ min: 0, max: 10, default: 3, description: 'n' });
+
+  it('usa el default y acepta enteros en rango', () => {
+    expect(readField(spec, undefined)).toBe(3);
+    expect(readField(spec, '0')).toBe(0);
+    expect(readField(spec, '10')).toBe(10);
+  });
+
+  it.each(['-1', '11', '1.5', 'abc', '1e1', '9007199254740993'])(
+    'rechaza %p',
+    (value) => {
+      expect(() => readField(spec, value)).toThrow(
+        'debe ser un entero entre 0 y 10',
+      );
+    },
+  );
+
+  it('rechaza un default fuera de rango al declarar el esquema', () => {
+    expect(() =>
+      integer({ min: 1, max: 2, default: 5, description: 'n' }),
+    ).toThrow();
   });
 });

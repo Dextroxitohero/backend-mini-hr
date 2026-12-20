@@ -27,9 +27,19 @@ describe('esquemas por app', () => {
   });
 
   it('cargan con valores mínimos y aplican los puertos de desarrollo', () => {
-    expect(loadConfig(gatewayConfigSchema, { NODE_ENV: 'production' })).toEqual(
-      { NODE_ENV: 'production', GATEWAY_PORT: 3000 },
-    );
+    expect(
+      loadConfig(gatewayConfigSchema, {
+        NODE_ENV: 'production',
+        API_INTERNAL_URL: 'http://api.internal:3001',
+      }),
+    ).toEqual({
+      NODE_ENV: 'production',
+      GATEWAY_PORT: 3000,
+      API_INTERNAL_URL: 'http://api.internal:3001',
+      GATEWAY_PROXY_TIMEOUT_MS: 15_000,
+      GATEWAY_MAX_BODY_BYTES: 1_048_576,
+      GATEWAY_TRUSTED_PROXY_HOPS: 0,
+    });
     expect(loadConfig(apiConfigSchema, { NODE_ENV: 'staging' })).toEqual({
       NODE_ENV: 'staging',
       API_PORT: 3001,
@@ -50,6 +60,20 @@ describe('esquemas por app', () => {
         ...SYNTHETIC_SECRETS,
       }),
     ).toThrow(/TZ: debe ser UTC/);
+  });
+});
+
+describe('gateway', () => {
+  it('exige API_INTERNAL_URL y rechaza credenciales embebidas', () => {
+    expect(() =>
+      loadConfig(gatewayConfigSchema, { NODE_ENV: 'production' }),
+    ).toThrow(/API_INTERNAL_URL: es obligatoria/);
+    expect(() =>
+      loadConfig(gatewayConfigSchema, {
+        NODE_ENV: 'production',
+        API_INTERNAL_URL: 'http://user:pw@api.internal:3001',
+      }),
+    ).toThrow(/API_INTERNAL_URL: no debe contener credenciales/);
   });
 });
 
