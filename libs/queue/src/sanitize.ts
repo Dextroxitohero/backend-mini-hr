@@ -12,11 +12,16 @@ export const REDACTED = '***';
 const MAX_SCANNED_LENGTH = 4_096;
 
 // `scheme://user:pass@host` → `scheme://***@host` (Redis, SMTP, Postgres, HTTP...).
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi;
+// El userinfo llega hasta la ÚLTIMA `@` del token (contraseñas sin codificar
+// con `@` o `/`); no cruza espacios, comillas, `<>`, `?` ni `#`. Puede
+// redactar de más en URLs con `@` en la ruta: preferible a filtrar.
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s"'<>?#]*@/gi;
 
 // `password=x`, `REDIS_PASSWORD: x`, `"token":"x"`, `api-key=x`, `Authorization: Bearer x`.
+// Un valor entre comillas se consume hasta la comilla de cierre (o hasta el
+// final si no se cierra): `password: "frase con espacios"` → `password: "***"`.
 const SECRET_KEY_VALUE =
-  /([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie)[\w.-]*["']?\s*[=:]\s*["']?)((?:(?:bearer|basic)\s+)?[^\s"'&,;]+)/gi;
+  /([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie)[\w.-]*["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|(?:(?:bearer|basic)\s+)?[^\s"'&,;]+)/gi;
 
 // Esquemas de autorización sueltos: `Bearer abc.def`, `Basic dXNlcjpw`.
 const AUTH_SCHEME = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
@@ -35,9 +40,12 @@ const ERROR_NAME = /^[A-Za-z_$][\w$.]{0,63}$/;
 export function redactSecrets(text: string): string {
   return text
     .replace(URL_USERINFO, `$1${REDACTED}@`)
-    .replace(SECRET_KEY_VALUE, (_m, key: string, value: string) =>
-      value === REDACTED ? `${key}${value}` : `${key}${REDACTED}`,
-    )
+    .replace(SECRET_KEY_VALUE, (match: string, key: string) => {
+      const quote = match.charAt(key.length);
+      return quote === '"' || quote === "'"
+        ? `${key}${quote}${REDACTED}${quote}`
+        : `${key}${REDACTED}`;
+    })
     .replace(AUTH_SCHEME, `$1 ${REDACTED}`)
     .replace(JWT, REDACTED);
 }

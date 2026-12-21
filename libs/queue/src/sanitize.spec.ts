@@ -51,6 +51,42 @@ describe('redactSecrets', () => {
       'jwt eyJhbGciOiJzaW50In0.eyJzdWIiOiJzaW50In0.c2ludGV0aWNh rechazado',
       `jwt ${REDACTED} rechazado`,
     ],
+    // BE-01-FIX-03 (probe de QA de BE-01-FIX-02).
+    [
+      'userinfo con @ sin codificar: hasta la última @',
+      `connect redis://usuario-sint:clave@sintetica@redis.example.test:6379`,
+      `connect redis://${REDACTED}@redis.example.test:6379`,
+    ],
+    [
+      'userinfo con / en la contraseña',
+      'connect redis://:clave/sintetica@redis.example.test',
+      `connect redis://${REDACTED}@redis.example.test`,
+    ],
+    [
+      'userinfo con @ y / a la vez, entre comillas',
+      `url "redis://u:a@b/c@redis.example.test" inválida`,
+      `url "redis://${REDACTED}@redis.example.test" inválida`,
+    ],
+    [
+      'valor entre comillas dobles con espacios',
+      'password: "clave sintetica con espacios"',
+      `password: "${REDACTED}"`,
+    ],
+    [
+      'valor entre comillas simples con espacios',
+      "secret='clave sintetica con espacios' fin",
+      `secret='${REDACTED}' fin`,
+    ],
+    [
+      'JSON con comilla escapada y espacios dentro del valor',
+      `{"password":"clave \\"sint\\" etica","user":"u-sint"}`,
+      `{"password":"${REDACTED}","user":"u-sint"}`,
+    ],
+    [
+      'comilla sin cerrar: se redacta hasta el final',
+      'token: "clave sintetica sin cierre',
+      `token: "${REDACTED}"`,
+    ],
   ])('%s', (_caso, input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
   });
@@ -58,6 +94,20 @@ describe('redactSecrets', () => {
   it('no altera mensajes sin credenciales', () => {
     const msg = 'SMTP no disponible: timeout tras 3000 ms en smtp.example.test';
     expect(redactSecrets(msg)).toBe(msg);
+  });
+
+  it('una @ en la query no se toma como userinfo (caso negativo)', () => {
+    const msg =
+      'GET https://api.example.test/x?email=persona@example.test devolvió 500';
+    expect(redactSecrets(msg)).toBe(msg);
+  });
+
+  it('el userinfo no cruza espacios ni comillas hacia otro token', () => {
+    expect(
+      redactSecrets(
+        'redis://redis.example.test:6379 avisar a persona@example.test',
+      ),
+    ).toBe('redis://redis.example.test:6379 avisar a persona@example.test');
   });
 });
 
