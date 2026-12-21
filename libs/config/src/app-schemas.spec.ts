@@ -13,6 +13,8 @@ import type { ConfigSchema } from './load-config';
 // Valores sintéticos (no reales) para los secretos, que en .env.example van vacíos.
 const SYNTHETIC_SECRETS = {
   REDIS_URL: 'redis://:solo-prueba-unitaria-123@127.0.0.1:6379/0',
+  DATABASE_URL:
+    'postgresql://minihr:solo-prueba-unitaria-456@127.0.0.1:5432/minihr',
 };
 
 const envExample = parseEnv(
@@ -39,17 +41,25 @@ describe('esquemas por app', () => {
       GATEWAY_PROXY_TIMEOUT_MS: 15_000,
       GATEWAY_MAX_BODY_BYTES: 1_048_576,
       GATEWAY_TRUSTED_PROXY_HOPS: 0,
+      GATEWAY_READINESS_TIMEOUT_MS: 2_000,
     });
-    expect(loadConfig(apiConfigSchema, { NODE_ENV: 'staging' })).toEqual({
+    expect(
+      loadConfig(apiConfigSchema, {
+        NODE_ENV: 'staging',
+        ...SYNTHETIC_SECRETS,
+      }),
+    ).toEqual({
       NODE_ENV: 'staging',
       API_PORT: 3001,
+      API_READINESS_TIMEOUT_MS: 1_000,
+      ...SYNTHETIC_SECRETS,
     });
     expect(
       loadConfig(workerConfigSchema, {
         NODE_ENV: 'test',
         ...SYNTHETIC_SECRETS,
       }),
-    ).toEqual({ NODE_ENV: 'test', ...SYNTHETIC_SECRETS });
+    ).toEqual({ NODE_ENV: 'test', REDIS_URL: SYNTHETIC_SECRETS.REDIS_URL });
   });
 
   it('rechazan una zona horaria de servidor distinta de UTC', () => {
@@ -77,6 +87,77 @@ describe('gateway', () => {
   });
 });
 
+describe('api', () => {
+  it('exige DATABASE_URL y REDIS_URL (fail-fast) sin mostrar valores', () => {
+    let caught: unknown;
+    try {
+      loadConfig(apiConfigSchema, {
+        NODE_ENV: 'production',
+        DATABASE_URL: 'mysql://u:solo-prueba-unitaria-456@db.internal:3306/x',
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ConfigValidationError);
+    const message = (caught as Error).message;
+    expect(message).toMatch(
+      /DATABASE_URL: debe usar protocolo postgres o postgresql/,
+    );
+    expect(message).toMatch(/REDIS_URL: es obligatoria/);
+    expect(message).not.toContain('db.internal');
+    expect(message).not.toContain('solo-prueba-unitaria');
+  });
+});
+
+describe('timeouts de readiness', () => {
+  const base = {
+    NODE_ENV: 'production',
+    API_INTERNAL_URL: 'http://api.internal:3001',
+    ...SYNTHETIC_SECRETS,
+  };
+
+  it.each([
+    ['gateway', gatewayConfigSchema, 'GATEWAY_READINESS_TIMEOUT_MS'],
+    ['api', apiConfigSchema, 'API_READINESS_TIMEOUT_MS'],
+  ] as const)(
+    '%s: %s acepta solo enteros en 100..5000 ms',
+    (_a, schema, key) => {
+      for (const bad of ['99', '5001', '1.5', 'abc']) {
+        expect(() => loadConfig(schema, { ...base, [key]: bad })).toThrow(
+          `${key}: debe ser un entero entre 100 y 5000`,
+        );
+      }
+      expect(loadConfig(schema, { ...base, [key]: '250' })).toMatchObject({
+        [key]: 250,
+      });
+    },
+  );
+
+  it('por defecto el Gateway espera más que cada comprobación de la API', () => {
+    const gateway = loadConfig(gatewayConfigSchema, base);
+    const api = loadConfig(apiConfigSchema, base);
+    expect(gateway.GATEWAY_READINESS_TIMEOUT_MS).toBeGreaterThan(
+      api.API_READINESS_TIMEOUT_MS,
+    );
+  });
+});
+
+describe('docs/configuration.md', () => {
+  const doc = readFileSync(
+    join(__dirname, '..', '..', '..', 'docs', 'configuration.md'),
+    'utf8',
+  );
+
+  it.each(Object.entries(appConfigSchemas))(
+    'documenta todas las variables de %s',
+    (_app, schema) => {
+      for (const key of Object.keys(schema)) {
+        expect(doc).toContain('| `' + key + '` |');
+      }
+    },
+  );
+});
+
 describe('.env.example', () => {
   const schemas = Object.entries(appConfigSchemas);
 
@@ -95,6 +176,12 @@ describe('.env.example', () => {
   it('el worker no arranca con .env.example tal cual: REDIS_URL es un secreto vacío', () => {
     expect(() => loadConfig(workerConfigSchema, envExample)).toThrow(
       /REDIS_URL: es obligatoria/,
+    );
+  });
+
+  it('la API no arranca con .env.example tal cual: DATABASE_URL y REDIS_URL vacías', () => {
+    expect(() => loadConfig(apiConfigSchema, envExample)).toThrow(
+      /DATABASE_URL: es obligatoria[\s\S]*REDIS_URL: es obligatoria/,
     );
   });
 
