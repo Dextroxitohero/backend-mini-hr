@@ -78,7 +78,11 @@ describe('Worker: paso automático a la DLQ con contexto y saneado', () => {
     return (add.mock.calls[0] as unknown[])[1];
   }
 
-  /** Simula BullMQ: `process` y, tras el fallo, `failed` con attemptsMade+1. */
+  /**
+   * Simula BullMQ: `process` y, tras el fallo, `moveToFailed` (attemptsMade+1
+   * y `finishedOn` solo si no reintenta: `attemptsMade + 1 >= attempts`)
+   * seguido del evento `failed`.
+   */
   async function runAttempts(
     processor: SendWelcomeProcessor,
     data: unknown,
@@ -98,9 +102,16 @@ describe('Worker: paso automático a la DLQ con contexto y saneado', () => {
         () => undefined,
         (e: unknown) => e,
       );
+      const retries = made + 1 < attempts;
       outcomes.push(
         await processor.onFailed(
-          { ...job, attemptsMade: made + 1 } as Job,
+          {
+            ...job,
+            attemptsMade: made + 1,
+            ...(retries
+              ? {}
+              : { finishedOn: Date.UTC(2026, 11, 21, 10, 0, 0) }),
+          } as Job,
           error,
         ),
       );
@@ -161,6 +172,7 @@ describe('Worker: paso automático a la DLQ con contexto y saneado', () => {
       data,
       attemptsMade: 3,
       opts: { attempts: 3 },
+      finishedOn: Date.UTC(2026, 11, 21, 10, 0, 0),
     } as unknown as Job;
 
     const outcomes = await Promise.all([
@@ -188,13 +200,21 @@ describe('Worker: paso automático a la DLQ con contexto y saneado', () => {
     const data = await enqueue('req-sint-flujo-3');
     await runAttempts(processor, data, 1);
 
+    const original = {
+      isFailed: jest.fn().mockResolvedValue(true),
+      remove: jest.fn().mockResolvedValue(undefined),
+    };
     const target = {
       name: 'email',
       add: jest.fn().mockResolvedValue({ id: 'n1' }),
+      getJob: jest.fn().mockResolvedValue(original),
     };
     await new DeadLetterQueue(queue as never).replay('42', target);
 
     expect(target.add).toHaveBeenCalledWith('send-welcome', data);
+    // El original sale de `failed` para que la conciliación no lo resucite.
+    expect(target.getJob).toHaveBeenCalledWith('42');
+    expect(original.remove).toHaveBeenCalledTimes(1);
     expect((data as { meta: { requestId: string } }).meta.requestId).toBe(
       'req-sint-flujo-3',
     );

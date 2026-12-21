@@ -50,7 +50,19 @@ class EmailProcessor extends DeadLetterProcessor<{ fail?: boolean }, string> {
   }
 }
 
-function job(attemptsMade: number, requestId = 'req-sint-1'): Job {
+const FINISHED_ON = Date.UTC(2026, 11, 21, 8, 59, 0);
+
+/**
+ * Job tal como llega al evento `failed`: BullMQ fija `finishedOn` en
+ * `moveToFailed` solo si no lo reintenta. Por defecto se simula la política
+ * estándar (definitivo al agotar los 3 intentos); `finished` permite simular
+ * las otras decisiones de BullMQ (backoff -1, `maxStartedAttempts`).
+ */
+function job(
+  attemptsMade: number,
+  requestId = 'req-sint-1',
+  finished = attemptsMade >= 3,
+): Job {
   return {
     id: '7',
     name: 'send',
@@ -58,6 +70,7 @@ function job(attemptsMade: number, requestId = 'req-sint-1'): Job {
     data: wrapJobData({ fail: true }, { requestId, tenantId: null }),
     attemptsMade,
     opts: { attempts: 3 },
+    ...(finished ? { finishedOn: FINISHED_ON } : {}),
   } as unknown as Job;
 }
 
@@ -187,6 +200,20 @@ describe('DeadLetterProcessor', () => {
     expect(dlq.jobs.size).toBe(1);
   });
 
+  it('BullMQ falla sin agotar intentos (backoff -1 / maxStartedAttempts) → DLQ', async () => {
+    await expect(
+      processor.onFailed(job(1, 'req-sint-1', true), failure()),
+    ).resolves.toBe('moved');
+    expect(dlq.jobs.size).toBe(1);
+  });
+
+  it('no recalcula: intentos "agotados" sin finishedOn → not-final (caso negativo)', async () => {
+    await expect(
+      processor.onFailed(job(3, 'req-sint-1', false), failure()),
+    ).resolves.toBe('not-final');
+    expect(dlq.add).not.toHaveBeenCalled();
+  });
+
   it('notificaciones repetidas: una sola entrada, la segunda es duplicate', async () => {
     expect(await processor.onFailed(job(3), failure())).toBe('moved');
     expect(await processor.onFailed(job(3), failure())).toBe('duplicate');
@@ -296,5 +323,60 @@ describe('DeadLetterProcessor (reloj por defecto)', () => {
     expect(payload.failedAt).toMatch(
       /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
     );
+  });
+});
+
+describe('DeadLetterProcessor: onFailed no se redefine (BE-01-FIX-03)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('rechaza una subclase que redefine onFailed (perdería el listener)', () => {
+    class Overriding extends DeadLetterProcessor {
+      protected handle(): Promise<unknown> {
+        return Promise.resolve(undefined);
+      }
+      override onFailed(): Promise<'ignored'> {
+        return Promise.resolve('ignored');
+      }
+    }
+    expect(() => new Overriding(new FakeDlq() as never)).toThrow(
+      'redefine onFailed',
+    );
+  });
+
+  it('afterFailed recibe cada resultado; si falla se registra saneado', async () => {
+    const seen: string[] = [];
+    class Hooked extends DeadLetterProcessor {
+      protected handle(): Promise<unknown> {
+        return Promise.resolve(undefined);
+      }
+      protected override afterFailed(outcome: string): void {
+        seen.push(`${outcome}:${RequestContext.requestId() ?? '-'}`);
+        if (outcome === 'duplicate') {
+          throw new Error(`hook token=${SECRET}`);
+        }
+      }
+    }
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const error = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    const hooked = new Hooked(new FakeDlq() as never);
+
+    expect(await hooked.onFailed(job(1), failure())).toBe('not-final');
+    expect(await hooked.onFailed(job(3), failure())).toBe('moved');
+    expect(await hooked.onFailed(job(3), failure())).toBe('duplicate');
+    expect(seen).toEqual([
+      'not-final:-',
+      'moved:req-sint-1',
+      'duplicate:req-sint-1',
+    ]);
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        msg: 'Error en afterFailed',
+        failedReason: `hook token=***`,
+      }),
+    );
+    expect(JSON.stringify(error.mock.calls)).not.toContain(SECRET);
   });
 });

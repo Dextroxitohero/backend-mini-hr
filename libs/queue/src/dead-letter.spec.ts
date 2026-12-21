@@ -16,8 +16,12 @@ type FakeJob = {
   attemptsMade: number;
   opts: { attempts?: number };
   queueName: string;
+  finishedOn?: number;
 };
 
+const FINISHED_ON = Date.UTC(2026, 11, 17, 5, 59, 0);
+
+/** Por defecto, fallo definitivo tal como lo deja BullMQ (`finishedOn` fijado). */
 function job(overrides: Partial<FakeJob> = {}): FakeJob {
   return {
     id: '42',
@@ -26,31 +30,70 @@ function job(overrides: Partial<FakeJob> = {}): FakeJob {
     attemptsMade: 5,
     opts: { attempts: 5 },
     queueName: 'email',
+    finishedOn: FINISHED_ON,
     ...overrides,
   };
 }
 
+/** Fallo que BullMQ va a reintentar: sin `finishedOn`. */
+const retrying = (attemptsMade: number) =>
+  job({ attemptsMade, finishedOn: undefined });
+
+type StoredJob = {
+  id: string;
+  name: string;
+  data: unknown;
+  queueName: string;
+  state: 'waiting' | 'failed' | 'active';
+  attemptsMade: number;
+  opts: { attempts?: number };
+  failedReason?: string;
+  finishedOn?: number;
+  remove: () => Promise<void>;
+  isFailed: () => Promise<boolean>;
+};
+
 /** Cola en memoria con la parte de la API de BullMQ que usa DeadLetterQueue. */
 class FakeQueue {
-  readonly jobs = new Map<
-    string,
-    { id: string; name: string; data: unknown; remove: () => Promise<void> }
-  >();
+  readonly jobs = new Map<string, StoredJob>();
   private seq = 0;
 
   constructor(readonly name: string) {}
 
+  private store(id: string, fields: Partial<StoredJob>): StoredJob {
+    const stored: StoredJob = {
+      id,
+      name: 'send-welcome',
+      data: undefined,
+      queueName: this.name,
+      state: 'waiting',
+      attemptsMade: 0,
+      opts: {},
+      remove: () => Promise.resolve(void this.jobs.delete(id)),
+      isFailed: () => Promise.resolve(stored.state === 'failed'),
+      ...fields,
+    };
+    this.jobs.set(id, stored);
+    return stored;
+  }
+
   add(name: string, data: unknown, opts: { jobId?: string } = {}) {
     const id = opts.jobId ?? `n${++this.seq}`;
-    if (!this.jobs.has(id)) {
-      this.jobs.set(id, {
-        id,
-        name,
-        data,
-        remove: () => Promise.resolve(void this.jobs.delete(id)),
-      });
-    }
+    if (!this.jobs.has(id)) this.store(id, { name, data });
     return Promise.resolve(this.jobs.get(id)!);
+  }
+
+  /** Simula un job que BullMQ dejó en `failed` (con o sin `finishedOn`). */
+  seedFailed(id: string, fields: Partial<StoredJob> = {}): StoredJob {
+    return this.store(id, {
+      data: { to: 'persona@example.test' },
+      state: 'failed',
+      attemptsMade: 5,
+      opts: { attempts: 5 },
+      failedReason: 'caído',
+      finishedOn: FINISHED_ON,
+      ...fields,
+    });
   }
 
   getJob(id: string) {
@@ -58,7 +101,21 @@ class FakeQueue {
   }
 
   getWaiting(start: number, end: number) {
-    return Promise.resolve([...this.jobs.values()].slice(start, end + 1));
+    return Promise.resolve(
+      [...this.jobs.values()]
+        .filter((j) => j.state === 'waiting')
+        .slice(start, end + 1),
+    );
+  }
+
+  /** Como BullMQ: los más recientes primero. */
+  getFailed(start: number, end: number) {
+    return Promise.resolve(
+      [...this.jobs.values()]
+        .filter((j) => j.state === 'failed')
+        .reverse()
+        .slice(start, end + 1),
+    );
   }
 }
 
@@ -68,27 +125,33 @@ function dlqFor(queue: FakeQueue) {
   return new DeadLetterQueue(queue as never);
 }
 
-describe('isFinalFailure', () => {
-  it('no es definitivo mientras queden intentos', () => {
-    expect(isFinalFailure(job({ attemptsMade: 4 }), new Error('x'))).toBe(
-      false,
-    );
+describe('isFinalFailure (decisión real de BullMQ)', () => {
+  it('no es definitivo si BullMQ lo reintenta (sin finishedOn)', () => {
+    expect(isFinalFailure(retrying(4), new Error('x'))).toBe(false);
   });
 
-  it('es definitivo al agotar los intentos', () => {
+  it('es definitivo cuando moveToFailed fijó finishedOn', () => {
     expect(isFinalFailure(job({ attemptsMade: 5 }), new Error('x'))).toBe(true);
   });
 
-  it('UnrecoverableError es definitivo en el primer intento', () => {
-    expect(
-      isFinalFailure(job({ attemptsMade: 1 }), new UnrecoverableError('no')),
-    ).toBe(true);
+  it('backoff -1 o maxStartedAttempts: definitivo aunque queden intentos', () => {
+    expect(isFinalFailure(job({ attemptsMade: 1 }), new Error('x'))).toBe(true);
   });
 
-  it('sin attempts configurado, un fallo es definitivo', () => {
+  it('no recalcula con attemptsMade >= attempts (caso negativo)', () => {
+    expect(isFinalFailure(retrying(5), new Error('x'))).toBe(false);
     expect(
-      isFinalFailure(job({ attemptsMade: 1, opts: {} }), new Error()),
-    ).toBe(true);
+      isFinalFailure(job({ attemptsMade: 5, finishedOn: 0 }), new Error('x')),
+    ).toBe(false);
+  });
+
+  it('UnrecoverableError es definitivo aunque falte finishedOn', () => {
+    expect(isFinalFailure(retrying(1), new UnrecoverableError('no'))).toBe(
+      true,
+    );
+    const named = new Error('no');
+    named.name = 'UnrecoverableError';
+    expect(isFinalFailure(retrying(1), named)).toBe(true);
   });
 });
 
@@ -127,7 +190,7 @@ describe('DeadLetterQueue', () => {
   it('ignora fallos que se van a reintentar', async () => {
     const dlqQueue = new FakeQueue('email.dlq');
     const moved = await dlqFor(dlqQueue).handleFailed(
-      job({ attemptsMade: 2 }),
+      retrying(2),
       new Error('temporal'),
       NOW,
     );
@@ -161,12 +224,16 @@ describe('DeadLetterQueue', () => {
   it('reprocesa: reencola en la cola original y lo quita de la DLQ', async () => {
     const dlqQueue = new FakeQueue('email.dlq');
     const target = new FakeQueue('email');
+    target.seedFailed('42');
     const dlq = dlqFor(dlqQueue);
     await dlq.handleFailed(job(), new Error('caído'), NOW);
 
     const newId = await dlq.replay('42', target as never);
 
     expect(dlqQueue.jobs.size).toBe(0);
+    // El original sale de `failed`: la conciliación no lo resucita.
+    expect(target.jobs.has('42')).toBe(false);
+    expect(await dlq.reconcile(target as never)).toMatchObject({ moved: 0 });
     expect(target.jobs.get(newId)).toMatchObject({
       name: 'send-welcome',
       data: { to: 'persona@example.test' },
@@ -193,14 +260,44 @@ describe('DeadLetterQueue', () => {
     ).rejects.toThrow('no está en la DLQ');
   });
 
-  it('descarta jobs de la DLQ', async () => {
+  it('descarta jobs de la DLQ y retira el original de failed', async () => {
     const dlqQueue = new FakeQueue('email.dlq');
+    const source = new FakeQueue('email');
+    source.seedFailed('42');
     const dlq = dlqFor(dlqQueue);
     await dlq.handleFailed(job(), new Error('caído'), NOW);
 
-    expect(await dlq.discard('42')).toBe(true);
-    expect(await dlq.discard('42')).toBe(false);
+    expect(await dlq.discard('42', source as never)).toBe(true);
+    expect(await dlq.discard('42', source as never)).toBe(false);
     expect(dlqQueue.jobs.size).toBe(0);
+    expect(source.jobs.size).toBe(0);
+    // Tras descartar, la conciliación no vuelve a crear dl-42.
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      scanned: 0,
+      moved: 0,
+    });
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('discard no toca un original que ya no está en failed', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const source = new FakeQueue('email');
+    source.seedFailed('42', { state: 'active' });
+    const dlq = dlqFor(dlqQueue);
+    await dlq.handleFailed(job(), new Error('caído'), NOW);
+
+    expect(await dlq.discard('42', source as never)).toBe(true);
+    expect(source.jobs.has('42')).toBe(true);
+  });
+
+  it('discard con una cola que no es la de la DLQ → rechaza (caso negativo)', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const dlq = dlqFor(dlqQueue);
+    await dlq.handleFailed(job(), new Error('caído'), NOW);
+    await expect(
+      dlq.discard('42', new FakeQueue('reports') as never),
+    ).rejects.toThrow('no corresponde');
+    expect(dlqQueue.jobs.size).toBe(1);
   });
 });
 
@@ -216,7 +313,7 @@ describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
     const dlqQueue = new FakeQueue('email.dlq');
     const getJob = jest.spyOn(dlqQueue, 'getJob');
     const outcome = await dlqFor(dlqQueue).moveToDeadLetter(
-      job({ attemptsMade: 3 }),
+      retrying(3),
       new Error('temporal'),
     );
     expect(outcome).toBe('not-final');
@@ -313,5 +410,163 @@ describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
     await dlq.moveToDeadLetter(job({ data: envelope() }), new Error('x'));
     const newId = await dlq.replay('42', target as never);
     expect(target.jobs.get(newId)!.data).toEqual(envelope());
+  });
+});
+
+describe('DeadLetterQueue.reconcile (BE-01-FIX-03)', () => {
+  const SECRET = 'clave-sintetica-conc';
+  const envelope = (requestId: string) =>
+    wrapJobData({ to: 'persona@example.test' }, { requestId, tenantId: null });
+
+  function setup() {
+    const source = new FakeQueue('email');
+    const dlqQueue = new FakeQueue('email.dlq');
+    return { source, dlqQueue, dlq: dlqFor(dlqQueue) };
+  }
+
+  it('mueve los failed sin dl-<id> y deja los que ya están (idempotente)', async () => {
+    const { source, dlqQueue, dlq } = setup();
+    // Caída entre moveToFailed y el alta: solo está en failed.
+    source.seedFailed('1', {
+      data: envelope('req-sint-c1'),
+      failedReason: `smtp://buzon-sint:${SECRET}@smtp.example.test rechazó`,
+    });
+    // Stalled por encima de maxStalledCount sin evento: failed con 1 intento.
+    source.seedFailed('2', {
+      attemptsMade: 1,
+      finishedOn: undefined,
+      failedReason: 'job stalled more than allowable limit',
+    });
+    // Ya conciliado por el listener.
+    source.seedFailed('3');
+    await dlq.moveToDeadLetter(job({ id: '3' }), new Error('caído'));
+    const add = jest.spyOn(dlqQueue, 'add');
+
+    const report = await dlq.reconcile(source as never, { now: NOW });
+
+    expect(report).toEqual({
+      scanned: 3,
+      moved: 2,
+      duplicate: 1,
+      skipped: 0,
+      errors: 0,
+    });
+    expect(add).toHaveBeenCalledTimes(2);
+    const first = dlqQueue.jobs.get('dl-1')!.data as DeadLetterPayload;
+    expect(first).toMatchObject({
+      originalQueue: 'email',
+      originalJobId: '1',
+      requestId: 'req-sint-c1',
+      failedReason: 'smtp://***@smtp.example.test rechazó',
+      failedAt: '2026-12-17T06:00:00.000Z',
+    });
+    expect(JSON.stringify(first)).not.toContain(SECRET);
+    expect(dlqQueue.jobs.get('dl-2')!.data).toMatchObject({
+      attemptsMade: 1,
+      failedReason: 'job stalled more than allowable limit',
+    });
+
+    // Segundo barrido: nada nuevo, ningún add.
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      moved: 0,
+      duplicate: 3,
+    });
+    expect(add).toHaveBeenCalledTimes(2);
+  });
+
+  it('paginado y acotado por maxJobs', async () => {
+    const { source, dlq } = setup();
+    for (let i = 1; i <= 25; i++) source.seedFailed(String(i));
+    const getFailed = jest.spyOn(source, 'getFailed');
+
+    const report = await dlq.reconcile(source as never, {
+      pageSize: 10,
+      maxJobs: 15,
+    });
+
+    expect(getFailed.mock.calls).toEqual([
+      [0, 9],
+      [10, 14],
+    ]);
+    expect(report).toMatchObject({ scanned: 15, moved: 15 });
+  });
+
+  it('se detiene en la primera página incompleta', async () => {
+    const { source, dlq } = setup();
+    for (let i = 1; i <= 3; i++) source.seedFailed(String(i));
+    const getFailed = jest.spyOn(source, 'getFailed');
+    expect(await dlq.reconcile(source as never, { pageSize: 2 })).toMatchObject(
+      { scanned: 3, moved: 3 },
+    );
+    expect(getFailed).toHaveBeenCalledTimes(2);
+  });
+
+  it('límites inválidos se normalizan', async () => {
+    const { source, dlq } = setup();
+    for (let i = 1; i <= 3; i++) source.seedFailed(String(i));
+    const getFailed = jest.spyOn(source, 'getFailed');
+    await dlq.reconcile(source as never, { pageSize: 0, maxJobs: Number.NaN });
+    expect(getFailed.mock.calls.slice(0, 2)).toEqual([
+      [0, 0],
+      [1, 1],
+    ]);
+    getFailed.mockClear();
+    await dlq.reconcile(source as never, { pageSize: 1e9, maxJobs: 1e9 });
+    expect(getFailed).toHaveBeenCalledWith(0, 999);
+  });
+
+  it('huecos, jobs sin id y jobs de otra cola se omiten', async () => {
+    const { source, dlqQueue, dlq } = setup();
+    jest
+      .spyOn(source, 'getFailed')
+      .mockResolvedValueOnce([
+        undefined as never,
+        { ...source.seedFailed('9'), queueName: 'reports' },
+        { ...source.seedFailed('8'), id: undefined as never },
+      ]);
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      scanned: 3,
+      skipped: 3,
+      moved: 0,
+    });
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('un error al escribir no corta el barrido; el siguiente lo recupera', async () => {
+    const { source, dlqQueue, dlq } = setup();
+    source.seedFailed('1');
+    source.seedFailed('2');
+    jest.spyOn(dlqQueue, 'add').mockRejectedValueOnce(new Error('redis caído'));
+
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      moved: 1,
+      errors: 1,
+    });
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      moved: 1,
+      duplicate: 1,
+      errors: 0,
+    });
+    expect(dlqQueue.jobs.size).toBe(2);
+  });
+
+  it('failedReason ausente → motivo vacío', async () => {
+    const { source, dlqQueue, dlq } = setup();
+    source.seedFailed('1', { failedReason: undefined });
+    await dlq.reconcile(source as never);
+    expect(dlqQueue.jobs.get('dl-1')!.data).toMatchObject({
+      failedReason: '',
+      errorName: 'Error',
+    });
+  });
+
+  it('DLQ de otra cola → rechaza sin leer failed (caso negativo)', async () => {
+    const source = new FakeQueue('email');
+    source.seedFailed('1');
+    const getFailed = jest.spyOn(source, 'getFailed');
+    await expect(
+      dlqFor(new FakeQueue('reports.dlq')).reconcile(source as never),
+    ).rejects.toThrow('no corresponde');
+    expect(getFailed).not.toHaveBeenCalled();
   });
 });
