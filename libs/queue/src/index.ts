@@ -9,6 +9,8 @@ export {
 } from './job-policy';
 export { redisOptionsFromUrl } from './redis-options';
 export {
+  DEFAULT_RECONCILE_MAX_JOBS,
+  DEFAULT_RECONCILE_PAGE_SIZE,
   DeadLetterQueue,
   MAX_FAILED_REASON_LENGTH,
   buildDeadLetter,
@@ -18,13 +20,19 @@ export {
 export type {
   DeadLetterOutcome,
   DeadLetterPayload,
+  DeadLetterSourceQueue,
+  FailedJobSource,
   MoveToDeadLetterOptions,
+  ReconcileOptions,
+  ReconcileReport,
 } from './dead-letter';
 export {
   DeadLetterProcessor,
   InjectDeadLetterQueue,
 } from './dead-letter-processor';
 export type { FailedEventOutcome } from './dead-letter-processor';
+export { QueueDeadLetterReconciler } from './dead-letter-reconciler';
+export type { DeadLetterReconciler } from './dead-letter-reconciler';
 export { REDACTED, redactSecrets, sanitizeError } from './sanitize';
 export type { SanitizedError } from './sanitize';
 export {

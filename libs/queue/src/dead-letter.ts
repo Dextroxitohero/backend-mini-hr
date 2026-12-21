@@ -28,21 +28,31 @@ export interface DeadLetterPayload {
 type FailedJob = Pick<
   Job,
   'id' | 'name' | 'data' | 'attemptsMade' | 'opts' | 'queueName'
->;
+> &
+  Partial<Pick<Job, 'finishedOn'>>;
 
-/**
- * ¿Es un fallo definitivo? Sí si el error es `UnrecoverableError` (no se debe
- * reintentar) o si se agotaron los intentos configurados. Pensado para el
- * evento `failed` de BullMQ, donde `attemptsMade` ya incluye el intento fallido.
- */
-export function isFinalFailure(job: FailedJob, error: unknown): boolean {
-  if (
+function isUnrecoverable(error: unknown): boolean {
+  return (
     error instanceof UnrecoverableError ||
     (error instanceof Error && error.name === 'UnrecoverableError')
-  ) {
-    return true;
-  }
-  return job.attemptsMade >= (job.opts?.attempts ?? 1);
+  );
+}
+
+/**
+ * ¿Es un fallo definitivo? No se recalcula con `attemptsMade >= attempts`:
+ * se usa la decisión real de BullMQ 6.7.15. `Job.moveToFailed` solo fija
+ * `finishedOn` cuando el job pasa a `failed` (no habrá reintento), sea cual
+ * sea el motivo: intentos agotados, `backoffStrategy` que devuelve -1,
+ * `maxStartedAttempts` de la cola o `UnrecoverableError` (también el que crea
+ * el Worker para jobs stalled por encima de `maxStalledCount` o por encima de
+ * `maxStartedAttempts` del Worker). En un reintento (`moveToDelayed` /
+ * `retryJob`) `finishedOn` no se fija. `UnrecoverableError` se conserva como
+ * señal explícita. Pensado para el evento `failed` del Worker, que se emite
+ * después de `moveToFailed`.
+ */
+export function isFinalFailure(job: FailedJob, error: unknown): boolean {
+  if (isUnrecoverable(error)) return true;
+  return typeof job.finishedOn === 'number' && job.finishedOn > 0;
 }
 
 /**
@@ -88,7 +98,7 @@ const DEAD_LETTER_JOB_OPTIONS: JobsOptions = {
  * Resultado de intentar mover un job a la DLQ:
  * - `moved`: se añadió ahora.
  * - `duplicate`: ya estaba (notificación repetida o concurrente).
- * - `not-final`: quedan reintentos; no se toca la DLQ.
+ * - `not-final`: BullMQ lo va a reintentar; no se toca la DLQ.
  * - `ignored`: evento sin job o sin id.
  */
 export type DeadLetterOutcome = 'moved' | 'duplicate' | 'not-final' | 'ignored';
@@ -97,14 +107,63 @@ export interface MoveToDeadLetterOptions {
   readonly now?: Date;
   /** Contexto restaurado del job (si el llamador ya lo tiene). */
   readonly context?: JobContext;
+  /**
+   * El job se leyó del conjunto `failed` de su cola (conciliación): el fallo
+   * ya es definitivo aunque falte `finishedOn`.
+   */
+  readonly knownFailed?: boolean;
 }
 
 type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
-type TargetQueue = Pick<Queue, 'add' | 'name'>;
+/** Cola original para `replay`/`discard`: reencolar y retirar el original. */
+export type DeadLetterSourceQueue = Pick<Queue, 'add' | 'getJob' | 'name'>;
+/** Cola original vista por la conciliación: solo se leen sus `failed`. */
+export type FailedJobSource = Pick<Queue, 'getFailed' | 'name'>;
+
+/** Límites de un barrido de conciliación. */
+export interface ReconcileOptions {
+  /** Jobs por página de `getFailed` (1..1000; por defecto 100). */
+  readonly pageSize?: number;
+  /** Máximo de jobs examinados por barrido (1..10000; por defecto 1000). */
+  readonly maxJobs?: number;
+  readonly now?: Date;
+}
+
+/** Resultado de un barrido de conciliación. */
+export interface ReconcileReport {
+  readonly scanned: number;
+  readonly moved: number;
+  readonly duplicate: number;
+  /** Huecos de `getFailed` (job eliminado entre la lectura y la carga). */
+  readonly skipped: number;
+  /** Jobs que no se pudieron escribir en la DLQ (vuelven en el siguiente barrido). */
+  readonly errors: number;
+}
+
+export const DEFAULT_RECONCILE_PAGE_SIZE = 100;
+export const DEFAULT_RECONCILE_MAX_JOBS = 1_000;
+const MAX_RECONCILE_PAGE_SIZE = 1_000;
+const MAX_RECONCILE_JOBS = 10_000;
+
+function bounded(
+  value: number | undefined,
+  fallback: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.floor(value), 1), max);
+}
+
+/** Error equivalente al que guardó BullMQ: solo el mensaje (sin stack). */
+function storedFailure(job: Pick<Job, 'failedReason'>): Error {
+  return new Error(
+    typeof job.failedReason === 'string' ? job.failedReason : '',
+  );
+}
 
 /**
- * Operación de la DLQ de una cola: mover fallos definitivos, listar,
- * reprocesar y descartar.
+ * Operación de la DLQ de una cola: mover fallos definitivos, conciliar,
+ * listar, reprocesar y descartar.
  */
 export class DeadLetterQueue {
   /** Movimientos en curso por id de DLQ: notificaciones concurrentes comparten uno. */
@@ -130,7 +189,9 @@ export class DeadLetterQueue {
     if (!job || job.id === undefined || job.id === null) {
       return Promise.resolve('ignored');
     }
-    if (!isFinalFailure(job, error)) return Promise.resolve('not-final');
+    if (!options.knownFailed && !isFinalFailure(job, error)) {
+      return Promise.resolve('not-final');
+    }
     // Sin `assertQueueName`: un nombre inválido no debe lanzar de forma síncrona.
     if (this.dlq.name !== `${job.queueName}${DEAD_LETTER_SUFFIX}`) {
       return Promise.reject(
@@ -169,6 +230,72 @@ export class DeadLetterQueue {
     return outcome === 'moved' || outcome === 'duplicate';
   }
 
+  /**
+   * Conciliación (BE-01-FIX-03): recorre `failed` de la cola original (del
+   * más reciente al más antiguo, orden de `getFailed`) y mueve a la DLQ los
+   * jobs sin entrada `dl-<id>`, reutilizando `moveToDeadLetter`
+   * (idempotente). Cubre los fallos definitivos que no llegaron a la DLQ por
+   * el listener `failed` del Worker: caída del proceso entre `moveToFailed` y
+   * el alta, error al escribir en la DLQ, `failed` que no se emitió o un
+   * Worker sin `DeadLetterProcessor`.
+   *
+   * Paginado y acotado (`pageSize`, `maxJobs`). Si entran fallos nuevos
+   * durante el barrido las páginas se desplazan: un job puede verse dos
+   * veces (inocuo: `duplicate`) o quedar para el siguiente barrido. Un error
+   * al escribir un job no corta el barrido: se cuenta en `errors`. Rechaza si
+   * la DLQ no es la de `source`.
+   */
+  async reconcile(
+    source: FailedJobSource,
+    options: ReconcileOptions = {},
+  ): Promise<ReconcileReport> {
+    if (this.dlq.name !== `${source.name}${DEAD_LETTER_SUFFIX}`) {
+      throw new Error('La DLQ no corresponde a la cola conciliada');
+    }
+    const pageSize = bounded(
+      options.pageSize,
+      DEFAULT_RECONCILE_PAGE_SIZE,
+      MAX_RECONCILE_PAGE_SIZE,
+    );
+    const maxJobs = bounded(
+      options.maxJobs,
+      DEFAULT_RECONCILE_MAX_JOBS,
+      MAX_RECONCILE_JOBS,
+    );
+    const report = {
+      scanned: 0,
+      moved: 0,
+      duplicate: 0,
+      skipped: 0,
+      errors: 0,
+    };
+
+    for (let start = 0; start < maxJobs; start += pageSize) {
+      const end = Math.min(start + pageSize, maxJobs) - 1;
+      const page: (Job | undefined)[] = await source.getFailed(start, end);
+      for (const job of page) {
+        report.scanned += 1;
+        if (!job || job.queueName !== source.name) {
+          report.skipped += 1;
+          continue;
+        }
+        try {
+          const outcome = await this.moveToDeadLetter(job, storedFailure(job), {
+            now: options.now,
+            knownFailed: true,
+          });
+          if (outcome === 'moved') report.moved += 1;
+          else if (outcome === 'duplicate') report.duplicate += 1;
+          else report.skipped += 1;
+        } catch {
+          report.errors += 1;
+        }
+      }
+      if (page.length < end - start + 1) break;
+    }
+    return report;
+  }
+
   async list(limit = 50): Promise<DeadLetterPayload[]> {
     const jobs = await this.dlq.getWaiting(0, Math.max(limit, 1) - 1);
     return jobs.map((j) => j.data as DeadLetterPayload);
@@ -177,9 +304,15 @@ export class DeadLetterQueue {
   /**
    * Reencola el job en su cola original con un id nuevo (intentos desde cero)
    * y lo quita de la DLQ. Los datos se reencolan intactos: el sobre conserva
-   * el `requestId` original. Devuelve el id del job nuevo.
+   * el `requestId` original. Antes de quitarlo de la DLQ retira el job
+   * original de `failed`, para que la conciliación no vuelva a crear
+   * `dl-<id>` (si el proceso cae entre ambos pasos, la entrada sigue en la
+   * DLQ y nada se pierde). Devuelve el id del job nuevo.
    */
-  async replay(originalJobId: string, target: TargetQueue): Promise<string> {
+  async replay(
+    originalJobId: string,
+    target: DeadLetterSourceQueue,
+  ): Promise<string> {
     const dlJob = await this.dlq.getJob(deadLetterJobId(originalJobId));
     if (!dlJob) {
       throw new Error('El job no está en la DLQ');
@@ -189,15 +322,38 @@ export class DeadLetterQueue {
       throw new Error('La cola destino no coincide con la cola original');
     }
     const replayed = await target.add(payload.name, payload.data);
+    await removeFailedOriginal(target, originalJobId);
     await dlJob.remove();
     return String(replayed.id);
   }
 
-  /** Descarta definitivamente un job de la DLQ. */
-  async discard(originalJobId: string): Promise<boolean> {
+  /**
+   * Descarta definitivamente un job de la DLQ y retira el original de
+   * `failed` de `source` (mismo motivo que en `replay`). Rechaza si `source`
+   * no es la cola de esta DLQ.
+   */
+  async discard(
+    originalJobId: string,
+    source: DeadLetterSourceQueue,
+  ): Promise<boolean> {
+    if (this.dlq.name !== `${source.name}${DEAD_LETTER_SUFFIX}`) {
+      throw new Error('La DLQ no corresponde a la cola indicada');
+    }
     const dlJob = await this.dlq.getJob(deadLetterJobId(originalJobId));
     if (!dlJob) return false;
+    await removeFailedOriginal(source, originalJobId);
     await dlJob.remove();
     return true;
+  }
+}
+
+/** Quita el job original solo si sigue en `failed` (no toca jobs vivos). */
+async function removeFailedOriginal(
+  source: DeadLetterSourceQueue,
+  originalJobId: string,
+): Promise<void> {
+  const original = (await source.getJob(originalJobId)) as Job | undefined;
+  if (original && (await original.isFailed())) {
+    await original.remove();
   }
 }
