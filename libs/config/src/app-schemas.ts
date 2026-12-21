@@ -10,6 +10,13 @@ export const NODE_ENVS = [
 export type NodeEnv = (typeof NODE_ENVS)[number];
 
 /**
+ * Límites de los timeouts de readiness (BE-01-015): cortos para que un
+ * orquestador nunca espere más de unos segundos por `GET /ready`.
+ */
+export const READINESS_TIMEOUT_MIN_MS = 100;
+export const READINESS_TIMEOUT_MAX_MS = 5_000;
+
+/**
  * Variables comunes a las tres apps. `NODE_ENV` es obligatoria (sin default)
  * para que un despliegue sin ella no arranque como `development`.
  */
@@ -53,6 +60,13 @@ export const gatewayConfigSchema = {
     description:
       'Proxies de confianza delante del Gateway (balanceador de la plataforma). 0 = ignorar X-Forwarded-For del cliente.',
   }),
+  GATEWAY_READINESS_TIMEOUT_MS: integer({
+    min: READINESS_TIMEOUT_MIN_MS,
+    max: READINESS_TIMEOUT_MAX_MS,
+    default: 2_000,
+    description:
+      'Tiempo máximo (ms) que GET /ready del Gateway espera a GET /ready de la API interna; si se agota, api/database/redis = down. Debe ser mayor que API_READINESS_TIMEOUT_MS.',
+  }),
 } as const;
 
 export const apiConfigSchema = {
@@ -60,6 +74,23 @@ export const apiConfigSchema = {
   API_PORT: port({
     default: 3001,
     description: 'Puerto HTTP de la API interna (no exponer públicamente).',
+  }),
+  DATABASE_URL: secretUrl({
+    protocols: ['postgres', 'postgresql'],
+    description:
+      'Conexión a PostgreSQL (postgres[ql]://usuario:contraseña@host:puerto/base). Secreto. Hoy solo la usa GET /ready (conexión TCP al host:puerto); el cliente de datos llega con BE-01-006.',
+  }),
+  REDIS_URL: secretUrl({
+    protocols: ['redis', 'rediss'],
+    description:
+      'Conexión a Redis (redis[s]://[usuario]:contraseña@host:puerto/db). Secreto. La API la usa en GET /ready (PING).',
+  }),
+  API_READINESS_TIMEOUT_MS: integer({
+    min: READINESS_TIMEOUT_MIN_MS,
+    max: READINESS_TIMEOUT_MAX_MS,
+    default: 1_000,
+    description:
+      'Tiempo máximo (ms) de cada comprobación de GET /ready de la API interna (PostgreSQL y Redis, en paralelo); si se agota, la dependencia = down.',
   }),
 } as const;
 

@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import type { DynamicModule } from '@nestjs/common';
+import type { ApiConfig } from '@app/config';
+import { HealthModule } from './health';
 
 /**
  * Módulo raíz de la API interna. Cada módulo de dominio (P1+) vive en
@@ -6,4 +9,24 @@ import { Module } from '@nestjs/common';
  * frontend: solo el Gateway la consume (ADR-002).
  */
 @Module({})
-export class ApiModule {}
+export class ApiModule {
+  /** Recibe la configuración ya validada por `loadConfig` en `main.ts`. */
+  static forRoot(
+    config: Pick<
+      ApiConfig,
+      'DATABASE_URL' | 'REDIS_URL' | 'API_READINESS_TIMEOUT_MS'
+    >,
+  ): DynamicModule {
+    return {
+      module: ApiModule,
+      imports: [
+        // /health y /ready (solo red interna), BE-01-015.
+        HealthModule.forRoot({
+          databaseUrl: config.DATABASE_URL,
+          redisUrl: config.REDIS_URL,
+          timeoutMs: config.API_READINESS_TIMEOUT_MS,
+        }),
+      ],
+    };
+  }
+}

@@ -23,10 +23,13 @@ async function bootstrap(): Promise<void> {
 
   // Sin body parser: el Gateway reenvía el cuerpo en streaming a la API
   // interna, que es quien lo parsea y valida.
-  const app = await NestFactory.create<NestExpressApplication>(GatewayModule, {
-    logger,
-    bodyParser: false,
-  });
+  const app = await NestFactory.create<NestExpressApplication>(
+    GatewayModule.forRoot(config),
+    {
+      logger,
+      bodyParser: false,
+    },
+  );
   app.disable('x-powered-by');
   // Solo se confía en X-Forwarded-For de los saltos declarados (0 = ninguno).
   app.set('trust proxy', config.GATEWAY_TRUSTED_PROXY_HOPS);

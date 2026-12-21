@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   HttpErrorFilter,
   JsonLogger,
@@ -19,7 +20,12 @@ async function bootstrap(): Promise<void> {
   const config = loadConfig(apiConfigSchema);
   logger.setLogLevels(logLevelsFor(config.NODE_ENV));
 
-  const app = await NestFactory.create(ApiModule, { logger });
+  const app = await NestFactory.create<NestExpressApplication>(
+    ApiModule.forRoot(config),
+    { logger },
+  );
+  // Sin huella del framework en las respuestas (hallazgo INFO de QA BE-01-005).
+  app.disable('x-powered-by');
   // Antes que cualquier otra capa: X-Request-Id y contexto para los logs.
   app.use(requestContextMiddleware(logger));
   // Rutas de negocio bajo /api/v1; /health y /ready sin versión (BE-01-005).

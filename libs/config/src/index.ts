@@ -25,6 +25,8 @@ export type {
 export { loadEnvFile } from './env-file';
 export {
   NODE_ENVS,
+  READINESS_TIMEOUT_MAX_MS,
+  READINESS_TIMEOUT_MIN_MS,
   apiConfigSchema,
   appConfigSchemas,
   baseConfigSchema,
