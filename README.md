@@ -32,6 +32,16 @@ npm run start:api      # API_PORT (dev: 3001)
 npm run start:worker
 ```
 
+## CI
+
+`.github/workflows/backend-ci.yml` (GitHub Actions) se ejecuta en cada PR, en push a `main` e
+`integration` y manualmente. Pasos, en orden: `npm ci` → `npm audit --omit=dev --audit-level=high`
+→ `npm run lint` → `npm run typecheck` → `npm run test:cov -- --ci` (umbrales de cobertura) →
+`npm run build`. Sin E2E, sin servicios Postgres/Redis, sin secretos ni variables de entorno:
+ningún paso arranca las apps, así que la config fail-fast no se evalúa. Permisos `contents: read`
+y una ejecución por rama (la nueva cancela la anterior). Para reproducirlo en local basta con
+lanzar esos mismos comandos sin `.env`.
+
 ## Configuración
 
 Cada app valida su configuración al arrancar con `loadConfig` de `@app/config` (esquemas en
