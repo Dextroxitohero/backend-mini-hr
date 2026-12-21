@@ -1,34 +1,27 @@
 import { Logger } from '@nestjs/common';
 import { WorkerHost } from '@nestjs/bullmq';
 import type { Job } from 'bullmq';
-import { MAX_FAILED_REASON_LENGTH } from './dead-letter';
 import { runInJobContext } from './job-context';
 import type { JobContext } from './job-context';
+import { sanitizeError } from './sanitize';
+import type { SanitizedError } from './sanitize';
 
-/** Mensaje de error apto para log: truncado y sin stack trace. */
-export function sanitizeErrorMessage(error: unknown): {
-  errorName: string;
-  failedReason: string;
-} {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const message = err.message ?? '';
-  return {
-    errorName: err.name,
-    failedReason:
-      message.length > MAX_FAILED_REASON_LENGTH
-        ? `${message.slice(0, MAX_FAILED_REASON_LENGTH)}…`
-        : message,
-  };
+/**
+ * Mensaje de error apto para log: sin credenciales, truncado y sin stack
+ * trace. Alias de `sanitizeError` (mismo saneado que la DLQ).
+ */
+export function sanitizeErrorMessage(error: unknown): SanitizedError {
+  return sanitizeError(error);
 }
 
 /**
  * Processor base del Worker (BullMQ `@Processor`): restaura el contexto de
  * correlación del job (`requestId`/`tenantId`) antes de `handle`, de modo que
- * todos los logs JSON del job (incluido el de error) lo lleven.
+ * todos los logs JSON del job (incluido el de error) lleven ese contexto.
  *
  * Las subclases implementan `handle` con el payload de negocio ya separado
- * del sobre. El paso automático a la DLQ no vive aquí (BE-01-FIX-02): puede
- * extender esta clase y usar `runInJobContext` en su listener de `failed`.
+ * del sobre. Para el paso automático a la DLQ al agotar intentos, extender
+ * `DeadLetterProcessor` (BE-01-FIX-02).
  */
 export abstract class ContextualProcessor<
   T = unknown,
@@ -50,7 +43,7 @@ export abstract class ContextualProcessor<
             jobName: job.name,
             attemptsMade: job.attemptsMade,
             maxAttempts: job.opts?.attempts,
-            ...sanitizeErrorMessage(error),
+            ...sanitizeError(error),
           });
           throw error;
         }

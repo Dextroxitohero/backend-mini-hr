@@ -1,0 +1,70 @@
+/** Máximo de caracteres del motivo de fallo que se guarda en logs y DLQ. */
+export const MAX_FAILED_REASON_LENGTH = 500;
+
+/** Marcador que sustituye a un valor secreto. */
+export const REDACTED = '***';
+
+/**
+ * Tope de lo que se examina antes de redactar: acota el coste de las
+ * expresiones regulares ante mensajes enormes. El resultado final se trunca a
+ * `MAX_FAILED_REASON_LENGTH`, muy por debajo.
+ */
+const MAX_SCANNED_LENGTH = 4_096;
+
+// `scheme://user:pass@host` → `scheme://***@host` (Redis, SMTP, Postgres, HTTP...).
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi;
+
+// `password=x`, `REDIS_PASSWORD: x`, `"token":"x"`, `api-key=x`, `Authorization: Bearer x`.
+const SECRET_KEY_VALUE =
+  /([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie)[\w.-]*["']?\s*[=:]\s*["']?)((?:(?:bearer|basic)\s+)?[^\s"'&,;]+)/gi;
+
+// Esquemas de autorización sueltos: `Bearer abc.def`, `Basic dXNlcjpw`.
+const AUTH_SCHEME = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
+
+// JWT (`eyJ...`.`...`.`...`) aunque no vaya precedido de una clave.
+const JWT = /\beyJ[\w-]{4,}\.[\w-]{4,}\.[\w-]*/g;
+
+// Nombre de error: identificador simple; cualquier otra cosa no se registra.
+const ERROR_NAME = /^[A-Za-z_$][\w$.]{0,63}$/;
+
+/**
+ * Quita credenciales de un texto libre (mensaje de error): userinfo de URLs,
+ * pares clave/valor con claves sensibles, esquemas `Bearer`/`Basic` y JWT.
+ * No trunca.
+ */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(URL_USERINFO, `$1${REDACTED}@`)
+    .replace(SECRET_KEY_VALUE, (_m, key: string, value: string) =>
+      value === REDACTED ? `${key}${value}` : `${key}${REDACTED}`,
+    )
+    .replace(AUTH_SCHEME, `$1 ${REDACTED}`)
+    .replace(JWT, REDACTED);
+}
+
+export interface SanitizedError {
+  readonly errorName: string;
+  /** Mensaje sin credenciales, truncado y sin stack trace. */
+  readonly failedReason: string;
+}
+
+/**
+ * Error apto para logs y DLQ: primero redacta credenciales y después trunca
+ * (truncar antes podría dejar media credencial sin reconocer). Nunca incluye
+ * el stack (revela rutas y datos).
+ */
+export function sanitizeError(error: unknown): SanitizedError {
+  const err = error instanceof Error ? error : new Error(String(error));
+  const rawMessage = typeof err.message === 'string' ? err.message : '';
+  const message = redactSecrets(rawMessage.slice(0, MAX_SCANNED_LENGTH));
+  return {
+    errorName:
+      typeof err.name === 'string' && ERROR_NAME.test(err.name)
+        ? err.name
+        : 'Error',
+    failedReason:
+      message.length > MAX_FAILED_REASON_LENGTH
+        ? `${message.slice(0, MAX_FAILED_REASON_LENGTH)}…`
+        : message,
+  };
+}
