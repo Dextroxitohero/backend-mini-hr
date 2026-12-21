@@ -37,6 +37,31 @@ describe('JsonLogger', () => {
     expect(parsed().map((e) => e.requestId)).toEqual(['req-1', undefined]);
   });
 
+  it('error() con stack undefined explícito (Logger de Nest) no añade extra', () => {
+    const { logger, parsed } = setup();
+    logger.error({ msg: 'falló' }, undefined, 'Proc');
+    expect(parsed()[0]).toEqual(
+      expect.not.objectContaining({ extra: expect.anything() as unknown }),
+    );
+    expect(parsed()[0].context).toBe('Proc');
+  });
+
+  it('incluye tenantId solo cuando el contexto lo define (null incluido)', () => {
+    const { logger, parsed } = setup();
+    RequestContext.run({ requestId: 'r-1' }, () => logger.log('http'));
+    RequestContext.run({ requestId: 'r-2', tenantId: null }, () =>
+      logger.log('job sin tenant'),
+    );
+    RequestContext.run({ requestId: 'r-3', tenantId: 't-9' }, () =>
+      logger.log('job con tenant'),
+    );
+    const entries = parsed();
+    expect('tenantId' in entries[0]).toBe(false);
+    expect(entries[1].tenantId).toBeNull();
+    expect(entries[2].tenantId).toBe('t-9');
+    expect(RequestContext.tenantId()).toBeUndefined();
+  });
+
   it('fusiona objetos y redacta claves sensibles', () => {
     const { logger, parsed } = setup();
     logger.log({ msg: 'login', email: 'a@b.test', password: 'p4ss' }, 'Auth');
