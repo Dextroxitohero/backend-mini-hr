@@ -6,7 +6,8 @@ import { WorkerLifecycleService } from './worker-lifecycle.service';
 /**
  * Módulo raíz del Worker (sin HTTP público). Conecta BullMQ a Redis con la
  * política de reintentos/DLQ de `@app/queue`. Los processors de cada dominio
- * (p. ej. correo, 07-notifications) se registran aquí con
+ * (p. ej. correo, 07-notifications) extienden `DeadLetterProcessor` de
+ * `@app/queue` (contexto + paso automático a `<cola>.dlq`) y se registran aquí con
  * `QueueModule.registerQueue(...)`.
  */
 @Module({})

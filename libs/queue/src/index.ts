@@ -15,7 +15,18 @@ export {
   deadLetterJobId,
   isFinalFailure,
 } from './dead-letter';
-export type { DeadLetterPayload } from './dead-letter';
+export type {
+  DeadLetterOutcome,
+  DeadLetterPayload,
+  MoveToDeadLetterOptions,
+} from './dead-letter';
+export {
+  DeadLetterProcessor,
+  InjectDeadLetterQueue,
+} from './dead-letter-processor';
+export type { FailedEventOutcome } from './dead-letter-processor';
+export { REDACTED, redactSecrets, sanitizeError } from './sanitize';
+export type { SanitizedError } from './sanitize';
 export {
   JOB_ENVELOPE_VERSION,
   JobProducer,
