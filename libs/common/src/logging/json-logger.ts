@@ -40,7 +40,8 @@ function defaultWrite(line: string, level: LogLevel): void {
 
 /**
  * Logger estructurado: una línea JSON por evento con `time` (UTC), `level`,
- * `service`, `context`, `requestId` (si hay petición en curso) y `msg`.
+ * `service`, `context`, `requestId` (si hay petición o job en curso),
+ * `tenantId` (si el contexto lo define, p. ej. en jobs) y `msg`.
  * Los objetos se registran con claves sensibles redactadas.
  */
 export class JsonLogger implements LoggerService {
@@ -85,10 +86,14 @@ export class JsonLogger implements LoggerService {
     const rest = [...params];
     const context =
       typeof rest.at(-1) === 'string' ? (rest.pop() as string) : undefined;
+    const isErrorLevel = level === 'error' || level === 'fatal';
     const stack =
-      (level === 'error' || level === 'fatal') && typeof rest[0] === 'string'
+      isErrorLevel && typeof rest[0] === 'string'
         ? (rest.shift() as string)
         : undefined;
+    // `new Logger(ctx).error(obj)` de Nest envía el stack como `undefined`
+    // explícito antes del contexto: no es un parámetro extra.
+    if (isErrorLevel && rest.length === 1 && rest[0] === undefined) rest.pop();
 
     const entry: Record<string, unknown> = {
       time: this.now().toISOString(),
@@ -96,8 +101,10 @@ export class JsonLogger implements LoggerService {
       service: this.options.service,
     };
     if (context) entry.context = context;
-    const requestId = RequestContext.requestId();
-    if (requestId) entry.requestId = requestId;
+    const ctx = RequestContext.current();
+    if (ctx?.requestId) entry.requestId = ctx.requestId;
+    // Solo si el contexto lo define (jobs del Worker): `null` = sin tenant.
+    if (ctx && ctx.tenantId !== undefined) entry.tenantId = ctx.tenantId;
 
     if (message instanceof Error) {
       entry.msg = message.message;

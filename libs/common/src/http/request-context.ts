@@ -24,6 +24,11 @@ export function resolveRequestId(
 
 export interface RequestContextStore {
   readonly requestId: string;
+  /**
+   * Tenant del contexto de servidor (nunca de cabeceras del cliente). Ausente
+   * en peticiones HTTP hasta 03-tenants; `null` en jobs sin tenant.
+   */
+  readonly tenantId?: string | null;
 }
 
 const storage = new AsyncLocalStorage<RequestContextStore>();
@@ -38,5 +43,8 @@ export const RequestContext = {
   },
   requestId(): string | undefined {
     return storage.getStore()?.requestId;
+  },
+  tenantId(): string | null | undefined {
+    return storage.getStore()?.tenantId;
   },
 };
