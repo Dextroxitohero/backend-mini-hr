@@ -7,6 +7,7 @@ import {
   isFinalFailure,
 } from './dead-letter';
 import type { DeadLetterPayload } from './dead-letter';
+import { wrapJobData } from './job-context';
 
 type FakeJob = {
   id: string;
@@ -94,14 +95,21 @@ describe('isFinalFailure', () => {
 describe('buildDeadLetter', () => {
   it('guarda contexto del fallo sin stack trace', () => {
     const error = new TypeError('falló el envío');
-    const payload = buildDeadLetter(job(), error, NOW);
+    const data = wrapJobData(
+      { to: 'persona@example.test' },
+      { requestId: 'req-sint-1', tenantId: null },
+    );
+    const payload = buildDeadLetter(job({ data }), error, NOW);
 
     expect(payload).toEqual({
       originalQueue: 'email',
       originalJobId: '42',
       name: 'send-welcome',
-      data: { to: 'persona@example.test' },
+      data,
+      requestId: 'req-sint-1',
+      tenantId: null,
       attemptsMade: 5,
+      maxAttempts: 5,
       errorName: 'TypeError',
       failedReason: 'falló el envío',
       failedAt: '2026-12-17T06:00:00.000Z',
@@ -193,5 +201,117 @@ describe('DeadLetterQueue', () => {
     expect(await dlq.discard('42')).toBe(true);
     expect(await dlq.discard('42')).toBe(false);
     expect(dlqQueue.jobs.size).toBe(0);
+  });
+});
+
+describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
+  const SECRET = 'clave-sintetica-456';
+  const envelope = () =>
+    wrapJobData(
+      { to: 'persona@example.test' },
+      { requestId: 'req-sint-dlq', tenantId: null },
+    );
+
+  it('intento intermedio → not-final, sin tocar la DLQ', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const getJob = jest.spyOn(dlqQueue, 'getJob');
+    const outcome = await dlqFor(dlqQueue).moveToDeadLetter(
+      job({ attemptsMade: 3 }),
+      new Error('temporal'),
+    );
+    expect(outcome).toBe('not-final');
+    expect(getJob).not.toHaveBeenCalled();
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('último intento → moved, con requestId, cola, intento y motivo saneado', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const data = envelope();
+    const outcome = await dlqFor(dlqQueue).moveToDeadLetter(
+      job({ data }),
+      new Error(`fallo smtp://buzon-sint:${SECRET}@smtp.example.test`),
+      { now: NOW },
+    );
+    expect(outcome).toBe('moved');
+    const stored = dlqQueue.jobs.get(deadLetterJobId('42'))!
+      .data as DeadLetterPayload;
+    expect(stored).toMatchObject({
+      originalQueue: 'email',
+      requestId: 'req-sint-dlq',
+      attemptsMade: 5,
+      maxAttempts: 5,
+      failedReason: 'fallo smtp://***@smtp.example.test',
+      data,
+    });
+    expect(JSON.stringify(stored)).not.toContain(SECRET);
+  });
+
+  it('usa el contexto ya restaurado si se le pasa', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    await dlqFor(dlqQueue).moveToDeadLetter(job(), new Error('x'), {
+      context: { requestId: 'req-ctx', tenantId: 'tenant-sint' },
+    });
+    expect(
+      (dlqQueue.jobs.get('dl-42')!.data as DeadLetterPayload).requestId,
+    ).toBe('req-ctx');
+  });
+
+  it('notificación repetida → duplicate, sin segundo add', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const add = jest.spyOn(dlqQueue, 'add');
+    const dlq = dlqFor(dlqQueue);
+    expect(await dlq.moveToDeadLetter(job(), new Error('x'))).toBe('moved');
+    expect(await dlq.moveToDeadLetter(job(), new Error('x'))).toBe('duplicate');
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('notificaciones concurrentes → un solo add', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const add = jest.spyOn(dlqQueue, 'add');
+    const dlq = dlqFor(dlqQueue);
+    const outcomes = await Promise.all(
+      [1, 2, 3].map(() => dlq.moveToDeadLetter(job(), new Error('x'))),
+    );
+    expect(outcomes.sort()).toEqual(['duplicate', 'duplicate', 'moved']);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(dlqQueue.jobs.size).toBe(1);
+  });
+
+  it('DLQ de otra cola → rechaza sin escribir (caso negativo)', async () => {
+    const dlqQueue = new FakeQueue('reports.dlq');
+    await expect(
+      dlqFor(dlqQueue).moveToDeadLetter(job(), new Error('x')),
+    ).rejects.toThrow('no corresponde');
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('evento sin job o sin id → ignored', async () => {
+    const dlq = dlqFor(new FakeQueue('email.dlq'));
+    expect(await dlq.moveToDeadLetter(undefined, new Error())).toBe('ignored');
+    expect(
+      await dlq.moveToDeadLetter(
+        job({ id: undefined as unknown as string }),
+        new Error(),
+      ),
+    ).toBe('ignored');
+  });
+
+  it('si add falla, rechaza y un reintento posterior puede mover', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const dlq = dlqFor(dlqQueue);
+    jest.spyOn(dlqQueue, 'add').mockRejectedValueOnce(new Error('redis caído'));
+    await expect(dlq.moveToDeadLetter(job(), new Error('x'))).rejects.toThrow(
+      'redis caído',
+    );
+    expect(await dlq.moveToDeadLetter(job(), new Error('x'))).toBe('moved');
+  });
+
+  it('replay conserva el requestId del sobre', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const target = new FakeQueue('email');
+    const dlq = dlqFor(dlqQueue);
+    await dlq.moveToDeadLetter(job({ data: envelope() }), new Error('x'));
+    const newId = await dlq.replay('42', target as never);
+    expect(target.jobs.get(newId)!.data).toEqual(envelope());
   });
 });
