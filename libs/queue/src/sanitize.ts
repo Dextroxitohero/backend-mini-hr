@@ -27,10 +27,11 @@ const SECRET_WORD =
 const KEY_SEPARATOR = /(?:\\*["'])?\s*[=:]\s*/y;
 // Un valor entre comillas se consume hasta la comilla de cierre (o hasta el
 // final si no se cierra): `password: "frase con espacios"` → `password: "***"`.
+// Una `\` ante un salto de línea (o al final) también cuenta como sin cerrar.
 // En JSON escapado (`\"password\":\"x\"`, a cualquier profundidad) el cierre es
 // una comilla con las mismas barras que la de apertura.
 const SECRET_VALUE =
-  /"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(\\+["'])[\s\S]*?(?:(?<!\\)\1|$)|(?:(?:bearer|basic)\s+)?[^\s"'&,;]+/iy;
+  /"(?:\\.|[^"\\])*(?:"|$|\\[\s\S]*)|'(?:\\.|[^'\\])*(?:'|$|\\[\s\S]*)|(\\+["'])[\s\S]*?(?:(?<!\\)\1|$)|(?:(?:bearer|basic)\s+)?[^\s"'&,;]+/iy;
 
 // Esquemas de autorización sueltos: `Bearer abc.def`, `Basic dXNlcjpw`.
 const AUTH_SCHEME = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
@@ -42,11 +43,17 @@ const JWT_HEADER = /\beyJ[\w-]{4}/;
 const ERROR_NAME = /^[A-Za-z_$][\w$.]{0,63}$/;
 
 /**
- * `scheme://user:pass@host` → `scheme://***@host` (Redis, SMTP, Postgres,
- * HTTP...). Coste lineal en la práctica: cada token se examina una vez por
- * `://` que contenga.
+ * Dado el tramo `[a-z0-9+.-]*` que precede a `://` (con el carácter anterior) y
+ * el token que lo sigue, índice en el token de la `@` que cierra el userinfo, o
+ * -1 si no hay nada que redactar.
  */
-function redactUrlUserinfo(text: string): string {
+type UserinfoEnd = (scheme: string, token: string) => number;
+
+/**
+ * `scheme://user:pass@host` → `scheme://***@host` según `endOf`. Coste lineal
+ * en la práctica: cada token se examina una vez por `://` que contenga.
+ */
+function redactUserinfo(text: string, endOf: UserinfoEnd): string {
   let out = '';
   let copied = 0;
   let tokenEnd = 0;
@@ -57,13 +64,12 @@ function redactUrlUserinfo(text: string): string {
       URL_TOKEN_END.lastIndex = start;
       tokenEnd = URL_TOKEN_END.exec(text)?.index ?? text.length;
     }
-    const token = text.slice(start, tokenEnd);
-    const at = isHttp(text, sep, copied)
-      ? httpUserinfoEnd(token)
-      : // Hasta la ÚLTIMA `@` del token (contraseñas sin codificar con `@`,
-        // `/`, `?` o `#`). Puede redactar de más en URLs con `@` en la ruta
-        // o la query: preferible a filtrar.
-        token.lastIndexOf('@');
+    let scheme = sep;
+    while (scheme > 0 && SCHEME_CHAR.test(text[scheme - 1])) scheme -= 1;
+    const at = endOf(
+      text.slice(Math.max(scheme - 1, 0), sep),
+      text.slice(start, tokenEnd),
+    );
     if (at !== -1) {
       out += `${text.slice(copied, start)}${REDACTED}`;
       copied = start + at;
@@ -73,50 +79,66 @@ function redactUrlUserinfo(text: string): string {
   return out + text.slice(copied);
 }
 
-/** ¿El esquema que termina en `sep` es exactamente `http` o `https`? */
-function isHttp(text: string, sep: number, from: number): boolean {
-  let start = sep;
-  while (start > from && SCHEME_CHAR.test(text[start - 1])) start -= 1;
-  // Un esquema empieza por letra: `-https` es `https`.
-  return /^[^a-z]*https?$/i.test(text.slice(start, sep));
+/** Esquema a principio de palabra (`url_redis` no lo es) o `undefined`. */
+function schemeName(scheme: string): string | undefined {
+  return /\b[a-z][a-z0-9+.-]*$/i.exec(scheme)?.[0];
 }
 
+const HTTP = /^https?$/i;
+
+// Redis, SMTP, Postgres...: hasta la ÚLTIMA `@` del token (contraseñas sin
+// codificar con `@`, `/`, `?` o `#`). Puede redactar de más en URLs con `@` en
+// la ruta o la query: preferible a filtrar.
+const genericUserinfoEnd: UserinfoEnd = (scheme, token) => {
+  const name = schemeName(scheme);
+  return name === undefined || HTTP.test(name) ? -1 : token.lastIndexOf('@');
+};
+
+// HTTP(S): una `@` tras `?` o `#` suele ser un correo en la query, no una
+// credencial. Solo se cruza `?`/`#` si la autoridad es `usuario:clave`, es
+// decir, si lo que sigue a `:` no es un puerto (`host:8080/x?email=a@b`).
+const httpUserinfoEnd: UserinfoEnd = (scheme, token) => {
+  if (!HTTP.test(schemeName(scheme) ?? '')) return -1;
+  if (/^[^/?#@:[]*:(?!\d{1,5}[/?#])/.test(token)) return token.lastIndexOf('@');
+  const query = token.search(/[?#]/);
+  return (query === -1 ? token : token.slice(0, query)).lastIndexOf('@');
+};
+
 /**
- * Índice de la `@` que cierra el userinfo de una URL HTTP(S), o -1. `token` es
- * lo que sigue a `://`. Una `@` tras `?` o `#` puede ser un correo en la query,
- * así que solo se llega hasta la última `@` del token si:
- * - `?`/`#` aparece antes de cualquier `/` (`u:1234?clave@h`, `tok?en@h`).
- *   También redacta `host?email=a@b`, que es indistinguible: preferible a filtrar;
- * - hay un `:` seguido de algo que no es un puerto (`usuario:clave/x?y@h`), o
- * - parece un puerto (`u:1234/x?y@h`), pero entre `?`/`#` y la `@` no hay `=`.
- * Si no (`host:8080/x?email=a@b`), solo cuenta una `@` anterior a `?`/`#`.
+ * Userinfo que las reglas anteriores no reconocen por ambiguo. Se aplica al
+ * FINAL, sobre texto con las claves sensibles ya redactadas: así solo puede
+ * quitar más texto. Antes de ellas, en `host?password=p@ss` borraría
+ * `password=` y dejaría a la vista `ss`.
+ *
+ * - Esquema pegado a otra palabra (`url_redis://u:clave@h`).
+ * - HTTP(S), hasta la última `@` si:
+ *   - `?`/`#` aparece antes de cualquier `/` (`u:1234?clave@h`, `tok?en@h`).
+ *     También redacta `host?email=a@b`, que es indistinguible;
+ *   - el usuario lleva `@` (`persona@dominio:clave/x?y@h`), o
+ *   - parece un puerto (`u:1234/x?y@h`), pero entre `?`/`#` y la `@` no hay `=`.
  *
  * Fugas que se aceptan por ambiguas: token sin `:` con `/` antes de `?`
- * (`tok/en?x@h`, igual que `host/ruta?a@b`) y clave que empieza como un puerto
- * y contiene `/`, `?` y `=`.
+ * (`tok/en?x@h`, igual que `host/ruta?a@b`), clave que empieza como un puerto y
+ * contiene `/`, `?` y `=`, y lo que precede a una clave sensible que absorbe la
+ * `@` (`u:1234?token=x@h`, igual que `host:8080?token=x@h`).
  */
-function httpUserinfoEnd(token: string): number {
+const ambiguousUserinfoEnd: UserinfoEnd = (scheme, token) => {
+  const name = schemeName(scheme) ?? /[a-z][a-z0-9+.-]*$/i.exec(scheme)?.[0];
+  if (name === undefined) return -1;
   const last = token.lastIndexOf('@');
-  if (last === -1) return -1;
-  const authority = /^[^/?#]*/.exec(token)?.[0] ?? '';
-  const next = token.charAt(authority.length);
-  if (next === '?' || next === '#') return last;
-  // `usuario:clave`; `[` descarta un host IPv6.
-  const user = /^[^@:[]*:/.exec(authority)?.[0];
-  if (user !== undefined && !/^\d{1,5}$/.test(authority.slice(user.length))) {
-    return last;
-  }
-  // Usuario con `@` (`persona@dominio:clave/x?y@h`): el `:` va tras la `@`.
-  const host = authority.slice(authority.lastIndexOf('@') + 1);
-  if (/^[^[:]*:(?!\d{0,5}$)/.test(host)) return last;
+  if (last === -1 || !HTTP.test(name)) return last;
 
   const query = token.search(/[?#]/);
   if (query === -1) return last;
-  if (user !== undefined && last > query) {
-    if (!token.slice(query, last).includes('=')) return last;
-  }
-  return token.slice(0, query).lastIndexOf('@');
-}
+  const authority = /^[^/?#]*/.exec(token)?.[0] ?? '';
+  if (query === authority.length) return last;
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  if (/^[^[:]*:(?!\d{0,5}$)/.test(host)) return last;
+  const portLike = /^[^@:[]*:/.test(authority);
+  return portLike && last > query && !token.slice(query, last).includes('=')
+    ? last
+    : -1;
+};
 
 /** `password=x`, `REDIS_PASSWORD: x`, `"token":"x"`, `Authorization: Bearer x`. */
 function redactKeyValues(text: string): string {
@@ -167,12 +189,11 @@ function redactJwts(text: string): string {
  * (`password=a b c` solo redacta `a`).
  */
 export function redactSecrets(text: string): string {
-  return redactJwts(
-    redactKeyValues(redactUrlUserinfo(text)).replace(
-      AUTH_SCHEME,
-      `$1 ${REDACTED}`,
-    ),
-  );
+  let out = redactUserinfo(text, genericUserinfoEnd);
+  out = redactUserinfo(out, httpUserinfoEnd);
+  out = redactKeyValues(out).replace(AUTH_SCHEME, `$1 ${REDACTED}`);
+  out = redactJwts(out);
+  return redactUserinfo(out, ambiguousUserinfoEnd);
 }
 
 export interface SanitizedError {

@@ -164,6 +164,68 @@ describe('redactSecrets', () => {
       'GET https://proxy.example.test/x?u=https://u-sint:clave@h.example.test',
       `GET https://proxy.example.test/x?u=https://${REDACTED}@h.example.test`,
     ],
+    // BE-01-FIX-05 ronda 2 (QA): @ sin codificar en el valor de una clave.
+    [
+      'clave sensible en la query de un host sin ruta, con @ en el valor',
+      'GET https://api.example.test?password=cla@ve-sint → 401',
+      `GET https://api.example.test?password=${REDACTED} → 401`,
+    ],
+    [
+      'lo mismo en el fragmento',
+      'https://api.example.test#access_token=ab@SECRETO',
+      `https://api.example.test#access_token=${REDACTED}`,
+    ],
+    [
+      'lo mismo con puerto',
+      'https://api.example.test:8080?password=cla@ve-sint',
+      `https://api.example.test:8080?password=${REDACTED}`,
+    ],
+    [
+      'lo mismo con varias @',
+      'https://api.example.test?password=c@la@ve@sint',
+      `https://api.example.test?password=${REDACTED}`,
+    ],
+    [
+      'lo mismo con más parámetros detrás',
+      'https://api.example.test?password=cla@ve-sint&page=2',
+      `https://api.example.test?password=${REDACTED}&page=2`,
+    ],
+    [
+      'lo mismo con más parámetros delante',
+      'https://api.example.test?page=2&token=cla@ve-sint',
+      `https://api.example.test?page=2&token=${REDACTED}`,
+    ],
+    [
+      'correo tras la clave: se redacta hasta la última @',
+      'https://api.example.test?password=cla@ve-sint&email=a@correo.test',
+      `https://${REDACTED}@correo.test`,
+    ],
+    [
+      'con puerto, ruta y clave separada por :',
+      'https://api.example.test:8080/x?token:cla@ve-sint',
+      `https://api.example.test:8080/x?token:${REDACTED}`,
+    ],
+    [
+      'con un correo como usuario y clave sensible en la query',
+      'https://a@example.test:cla/x?token=cla@ve-sint',
+      `https://${REDACTED}@example.test:cla/x?token=${REDACTED}`,
+    ],
+    [
+      'URL con credenciales como valor de la clave y otra @ detrás',
+      'https://h.example.test?api-key=redis://u:c@la?x@ve&email=a#b@SECRETO',
+      `https://h.example.test?api-key=${REDACTED}`,
+    ],
+    [
+      'barra ante un salto de línea dentro de comillas: hasta el final',
+      'password="cla\\\nve" token"=".SECRETO',
+      `password="${REDACTED}"`,
+    ],
+    [':// sin esquema', '://token=a@SECRETO', `://token=${REDACTED}`],
+    [
+      'esquema pegado a otra palabra',
+      'url_redis://u-sint:clave@h.example.test 1x://token=a@SECRETO',
+      `url_redis://${REDACTED}@h.example.test 1x://token=${REDACTED}`,
+    ],
   ])('%s', (_caso, input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
   });
@@ -219,6 +281,8 @@ describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
     'a://',
     'http://a/?',
     'http://u:1/',
+    'http://a?token=',
+    'http://a?',
     'token\\',
     'token" ',
     'token:"\\',
