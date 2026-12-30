@@ -12,7 +12,7 @@ export const API_V1_PREFIX = '/api/v1';
  * en 1; menor sube con cambios compatibles (endpoints, campos opcionales,
  * códigos de error nuevos). No es la versión del paquete ni de dependencias.
  */
-export const API_V1_CONTRACT_VERSION = '1.0.0';
+export const API_V1_CONTRACT_VERSION = '1.1.0';
 
 /**
  * Rutas operativas sin versión ni prefijo (contracts/API.md §2 y §8). Son
