@@ -87,6 +87,47 @@ describe('redactSecrets', () => {
       'token: "clave sintetica sin cierre',
       `token: "${REDACTED}"`,
     ],
+    // BE-01-FIX-04 (probe de QA de BE-01-FIX-03).
+    [
+      'userinfo con ? en la contraseña',
+      'connect redis://usuario-sint:clave?sintetica@redis.example.test:6379',
+      `connect redis://${REDACTED}@redis.example.test:6379`,
+    ],
+    [
+      'userinfo con # en la contraseña',
+      'smtps://buzon-sint:clave#sintetica@smtp.example.test:465/ falló',
+      `smtps://${REDACTED}@smtp.example.test:465/ falló`,
+    ],
+    [
+      'HTTP con usuario:clave y ? # en la contraseña',
+      'GET https://usuario-sint:clave?sint#etica@api.example.test/x',
+      `GET https://${REDACTED}@api.example.test/x`,
+    ],
+    [
+      'JSON escapado con espacios en el valor',
+      String.raw`{"body":"{\"password\":\"clave sintetica 1\",\"user\":\"u-sint\"}"}`,
+      String.raw`{"body":"{\"password\":\"***\",\"user\":\"u-sint\"}"}`,
+    ],
+    [
+      'JSON escapado dos veces',
+      String.raw`{\\\"token\\\":\\\"clave sintetica\\\",\\\"n\\\":1}`,
+      String.raw`{\\\"token\\\":\\\"***\\\",\\\"n\\\":1}`,
+    ],
+    [
+      'JSON escapado con una comilla dentro del valor',
+      String.raw`{\"secret\":\"clave \\\"sint\\\" etica\",\"n\":1}`,
+      String.raw`{\"secret\":\"***\",\"n\":1}`,
+    ],
+    [
+      'JSON escapado sin cerrar: se redacta hasta el final',
+      String.raw`{\"password\":\"clave sintetica`,
+      String.raw`{\"password\":\"***\"`,
+    ],
+    [
+      'JSON escapado con valor sin comillas',
+      String.raw`{\"access_token\":12345678,\"n\":1}`,
+      String.raw`{\"access_token\":***,\"n\":1}`,
+    ],
   ])('%s', (_caso, input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
   });
@@ -99,6 +140,15 @@ describe('redactSecrets', () => {
   it('una @ en la query no se toma como userinfo (caso negativo)', () => {
     const msg =
       'GET https://api.example.test/x?email=persona@example.test devolvió 500';
+    expect(redactSecrets(msg)).toBe(msg);
+  });
+
+  it.each([
+    'GET http://api.example.test:8080/x?email=persona@example.test → 500',
+    'GET https://api.example.test/a:b?email=persona@example.test',
+    'GET https://api.example.test/x#persona@example.test',
+    String.raw`{\"user\":\"u-sint\",\"note\":\"sin credenciales\"}`,
+  ])('no toca URLs con puerto ni JSON escapado inocuo: %s', (msg) => {
     expect(redactSecrets(msg)).toBe(msg);
   });
 

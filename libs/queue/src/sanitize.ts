@@ -13,15 +13,23 @@ const MAX_SCANNED_LENGTH = 4_096;
 
 // `scheme://user:pass@host` → `scheme://***@host` (Redis, SMTP, Postgres, HTTP...).
 // El userinfo llega hasta la ÚLTIMA `@` del token (contraseñas sin codificar
-// con `@` o `/`); no cruza espacios, comillas, `<>`, `?` ni `#`. Puede
-// redactar de más en URLs con `@` en la ruta: preferible a filtrar.
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s"'<>?#]*@/gi;
+// con `@`, `/`, `?` o `#`); no cruza espacios, comillas ni `<>`. Puede redactar
+// de más en URLs con `@` en la ruta o la query: preferible a filtrar.
+const URL_USERINFO = /\b((?!https?:)[a-z][a-z0-9+.-]*:\/\/)[^\s"'<>]*@/gi;
+
+// HTTP(S): una `@` tras `?` o `#` suele ser un correo en la query, no una
+// credencial. Solo se cruza `?`/`#` si la autoridad es `usuario:clave`, es
+// decir, si lo que sigue a `:` no es un puerto (`host:8080/x?email=a@b`).
+const HTTP_USERINFO =
+  /\b(https?:\/\/)(?:[^\s"'<>/?#@:[]*:(?!\d{1,5}(?:[/?#]))[^\s"'<>]*|[^\s"'<>?#]*)@/gi;
 
 // `password=x`, `REDIS_PASSWORD: x`, `"token":"x"`, `api-key=x`, `Authorization: Bearer x`.
 // Un valor entre comillas se consume hasta la comilla de cierre (o hasta el
 // final si no se cierra): `password: "frase con espacios"` → `password: "***"`.
+// En JSON escapado (`\"password\":\"x\"`, a cualquier profundidad) el cierre es
+// una comilla con las mismas barras que la de apertura.
 const SECRET_KEY_VALUE =
-  /([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie)[\w.-]*["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|(?:(?:bearer|basic)\s+)?[^\s"'&,;]+)/gi;
+  /([\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|cookie)[\w.-]*(?:\\*["'])?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|(\\+["'])[\s\S]*?(?:(?<!\\)\2|$)|(?:(?:bearer|basic)\s+)?[^\s"'&,;]+)/gi;
 
 // Esquemas de autorización sueltos: `Bearer abc.def`, `Basic dXNlcjpw`.
 const AUTH_SCHEME = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
@@ -40,9 +48,10 @@ const ERROR_NAME = /^[A-Za-z_$][\w$.]{0,63}$/;
 export function redactSecrets(text: string): string {
   return text
     .replace(URL_USERINFO, `$1${REDACTED}@`)
-    .replace(SECRET_KEY_VALUE, (match: string, key: string) => {
-      const quote = match.charAt(key.length);
-      return quote === '"' || quote === "'"
+    .replace(HTTP_USERINFO, `$1${REDACTED}@`)
+    .replace(SECRET_KEY_VALUE, (match: string, key: string, open?: string) => {
+      const quote = open ?? match.charAt(key.length);
+      return quote.endsWith('"') || quote.endsWith("'")
         ? `${key}${quote}${REDACTED}${quote}`
         : `${key}${REDACTED}`;
     })
