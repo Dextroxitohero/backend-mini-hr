@@ -3,6 +3,7 @@ import type { LoggerService, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { getRouteAccess } from '@app/authz';
+import { ignoreCacheConditionals, requestContextMiddleware } from '@app/common';
 import { ApiModule } from './api.module';
 import { HealthController } from './health/health.controller';
 import { configureHttpApp } from './http-app';
@@ -17,6 +18,45 @@ const silentLogger: LoggerService = {
 
 /** Rutas montadas en el adaptador HTTP, fuera de los guards de Nest. */
 const ROUTES_OUTSIDE_NEST = [`GET ${OPENAPI_JSON_PATH}`];
+
+type Handler = (...args: never[]) => unknown;
+
+/**
+ * Capas sin ruta (`app.use`) que admite la API, en su orden. Se ejecutan fuera
+ * de los guards, así que la lista es cerrada: una capa nueva se añade aquí con su
+ * motivo, y solo si no sirve ningún endpoint. El versionado no monta ninguna.
+ *
+ * Las capas anónimas se reconocen por su código fuente. Los parsers también: Nest
+ * no monta el suyo si ya hay una capa con ese nombre.
+ */
+const LAYERS_WITHOUT_ROUTE: readonly (readonly [
+  name: string,
+  matches: (handle: Handler) => boolean,
+])[] = [
+  // Adaptador de Nest: `setOnRequestHook` y `setOnResponseHook`; solo llama a next().
+  ['hooks de Nest', (handle) => String(handle).includes('onResponseHook')],
+  // X-Request-Id y contexto de los logs.
+  [
+    'requestContext',
+    (handle) =>
+      String(handle) === String(requestContextMiddleware(silentLogger)),
+  ],
+  // Quita las cabeceras condicionales: sin 304 (contracts/API.md §5.1).
+  ['ignoreCacheConditionals', (handle) => handle === ignoreCacheConditionals],
+  // Parsers de cuerpo que Nest monta por defecto; solo rellenan `req.body`.
+  ['jsonParser', (handle) => isBodyParser(handle, 'jsonParser')],
+  ['urlencodedParser', (handle) => isBodyParser(handle, 'urlencodedParser')],
+  // Final de Nest: 404 de lo que no casa con ninguna ruta, y filtro de errores.
+  ['404 de Nest', (handle) => isNestCallback(handle, 3)],
+  ['errores de Nest', (handle) => isNestCallback(handle, 4)],
+];
+
+const isBodyParser = (handle: Handler, name: string) =>
+  handle.name === name &&
+  String(handle).includes('read(req, res, next, parse, debug, readOptions)');
+
+const isNestCallback = (handle: Handler, args: number) =>
+  handle.length === args && String(handle).includes('await targetCallback(');
 
 const compile = (controllers: Type[] = []) =>
   // Valores sintéticos: compilar no abre conexiones (las sondas conectan
@@ -33,7 +73,10 @@ const compile = (controllers: Type[] = []) =>
   }).compile();
 
 interface Layer {
-  readonly handle: object & { readonly stack?: Layer[] };
+  readonly handle: Handler & { readonly stack?: Layer[] };
+  /** Ruta de montaje; `slash` es `true` si la capa ve todas las peticiones. */
+  readonly rawPath: unknown;
+  readonly slash: boolean;
   readonly route?: {
     readonly path: string;
     readonly methods: Record<string, boolean>;
@@ -58,21 +101,47 @@ function routesOf(layers: Layer[]): Route[] {
   });
 }
 
-async function registeredRoutes(controllers: Type[] = []) {
+/** Nombre en la lista cerrada de cada capa sin ruta, o cómo está montada. */
+const layersWithoutRoute = (layers: Layer[]): string[] =>
+  layers
+    .filter(({ route }) => !route)
+    .map(({ handle, rawPath, slash }) => {
+      const known = LAYERS_WITHOUT_ROUTE.find(([, matches]) => matches(handle));
+      return slash && known
+        ? known[0]
+        : `desconocida: ${handle.name || 'anónima'} en ${String(rawPath)}`;
+    });
+
+interface AppOptions {
+  readonly controllers?: Type[];
+  readonly nodeEnv?: 'test' | 'production';
+  /** Capas temporales, montadas después de `configureHttpApp`. */
+  readonly mount?: (app: NestExpressApplication) => void;
+}
+
+async function registeredLayers({
+  controllers,
+  nodeEnv = 'test',
+  mount,
+}: AppOptions = {}): Promise<Layer[]> {
   const app = (
     await compile(controllers)
   ).createNestApplication<NestExpressApplication>({ logger: false });
   try {
-    configureHttpApp(app, { NODE_ENV: 'test' }, silentLogger);
+    configureHttpApp(app, { NODE_ENV: nodeEnv }, silentLogger);
+    mount?.(app);
     await app.init();
     const { router } = app.getHttpAdapter().getInstance() as unknown as {
       router: { stack: Layer[] };
     };
-    return routesOf(router.stack);
+    return [...router.stack];
   } finally {
     await app.close();
   }
 }
+
+const registeredRoutes = async (controllers?: Type[]) =>
+  routesOf(await registeredLayers({ controllers }));
 
 const undeclared = (routes: Route[]) =>
   routes
@@ -109,6 +178,54 @@ describe('ApiModule', () => {
       expect(
         routes.filter(([, access]) => access === 'public').map(([r]) => r),
       ).toEqual(['GET /health', 'GET /ready']);
+    });
+
+    const KNOWN_LAYERS = LAYERS_WITHOUT_ROUTE.map(([name]) => name);
+
+    it.each(['test', 'production'] as const)(
+      'las capas sin ruta son las de la lista cerrada (%s)',
+      async (nodeEnv) => {
+        expect(layersWithoutRoute(await registeredLayers({ nodeEnv }))).toEqual(
+          KNOWN_LAYERS,
+        );
+      },
+    );
+
+    const respond = (_req: unknown, res: { end: () => void }) => res.end();
+    it.each<[string, (app: NestExpressApplication) => void, string]>([
+      [
+        'un endpoint',
+        (app) => app.use('/api/v1/x', respond),
+        'desconocida: respond en /api/v1/x',
+      ],
+      [
+        'una capa en la raíz',
+        (app) => app.use(respond),
+        'desconocida: respond en /',
+      ],
+      [
+        'una capa conocida en otra ruta',
+        (app) => app.use('/api/v1/x', ignoreCacheConditionals),
+        'desconocida: ignoreCacheConditionals en /api/v1/x',
+      ],
+      [
+        'un endpoint con el nombre de un parser',
+        (app) =>
+          app.use(function jsonParser(_req: unknown, res: { end: () => void }) {
+            res.end();
+          }),
+        'desconocida: jsonParser en /',
+      ],
+      [
+        'una capa conocida repetida',
+        (app) => app.use(ignoreCacheConditionals),
+        'ignoreCacheConditionals',
+      ],
+    ])('detecta con app.use %s', async (_label, mount, expected) => {
+      const layers = layersWithoutRoute(await registeredLayers({ mount }));
+      expect(layers).not.toEqual(KNOWN_LAYERS);
+      // Justo detrás de las capas de `configureHttpApp`.
+      expect(layers[KNOWN_LAYERS.indexOf('jsonParser')]).toBe(expected);
     });
 
     it('detecta una ruta nueva sin decorador, y el guard la deniega', async () => {

@@ -356,6 +356,14 @@ describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
     },
   );
 
+  // El corte cae justo tras la comilla: `dropLastToken` escrita como
+  // `/[^\s"'<>]*$/` reintentaría desde cada `a` (BE-01-FIX-12, L-2).
+  it('descartar el token cortado cuesta menos que un recorrido cuadrático', () => {
+    const message = 'a'.repeat(LENGTH - 1) + '"' + 'b'.repeat(100);
+    const [cost] = relativeCosts([message], LENGTH);
+    expect(cost).toBeLessThan(MAX_RELATIVE_COST);
+  });
+
   it('la clave repetida sin separadores se sigue reconociendo', () => {
     expect(redactSecrets(`${'token'.repeat(800)}=${SECRET}`)).toBe(
       `${'token'.repeat(800)}=${REDACTED}`,

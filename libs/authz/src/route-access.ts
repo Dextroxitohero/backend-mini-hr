@@ -57,7 +57,12 @@ export function RequirePermissions(
 export function RequirePermissions(
   ...args: [PermissionsByScope] | string[]
 ): MethodDecorator {
-  const [first] = args;
+  const [first, ...rest] = args;
+  if (typeof first === 'object' && rest.length > 0) {
+    throw new Error(
+      '@RequirePermissions por ámbito no admite argumentos adicionales',
+    );
+  }
   const alternatives =
     typeof first === 'object' && first !== null
       ? Object.entries(first).map(([scope, permissions]) =>
@@ -91,12 +96,17 @@ function toAlternative(
 function declareAccess(access: RouteAccess): MethodDecorator {
   return (target, propertyKey, descriptor) => {
     const handler = descriptor.value as object;
-    // Con dos declaraciones ganaría la de arriba sin avisar.
-    if (getRouteAccess(handler)) {
+    // Con dos declaraciones ganaría la de arriba sin avisar. Se mira también por
+    // clase y método: un decorador intermedio puede haber sustituido la función.
+    if (
+      getRouteAccess(handler) ||
+      Reflect.hasOwnMetadata(ROUTE_ACCESS_METADATA, target, propertyKey)
+    ) {
       throw new Error(
         `${target.constructor.name}.${String(propertyKey)} declara su acceso más de una vez`,
       );
     }
     Reflect.defineMetadata(ROUTE_ACCESS_METADATA, access, handler);
+    Reflect.defineMetadata(ROUTE_ACCESS_METADATA, access, target, propertyKey);
   };
 }

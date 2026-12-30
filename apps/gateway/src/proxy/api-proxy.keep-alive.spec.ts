@@ -584,7 +584,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       expect(elapsed).toBeGreaterThan(
         DISCARD_TIMEOUT_MS - CLOSE_GRACE_MS - 100,
       );
-      expect(drips).toBeLessThan((DISCARD_TIMEOUT_MS + 1_000) / DRIP_MS);
+      expect(drips).toBeLessThan(DISCARD_TIMEOUT_MS / DRIP_MS);
     }, 10_000);
   });
 });

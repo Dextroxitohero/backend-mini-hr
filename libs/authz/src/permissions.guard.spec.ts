@@ -373,6 +373,16 @@ describe('@RequirePermissions y @Public (BE-05-003)', () => {
     ['lista vacía', [{ tenant: [] }], /al menos un permiso/],
     ['clave no string', ['widgets:read', 1], /al menos un permiso/],
     ['ámbito desconocido', [{ company: 'widgets:read' }], /ámbito desconoc/],
+    [
+      'argumento sobrante (L-4)',
+      [{ tenant: 'widgets:read' }, 'widgets:audit'],
+      /no admite argumentos adicionales/,
+    ],
+    [
+      'segundo objeto sobrante (L-4)',
+      [{ tenant: 'widgets:read' }, { platform: 'platform-roles:read' }],
+      /no admite argumentos adicionales/,
+    ],
   ])('falla al declarar: %s', (_label, args, message) => {
     const declare = RequirePermissions as (
       ...values: unknown[]
@@ -385,6 +395,71 @@ describe('@RequirePermissions y @Public (BE-05-003)', () => {
     expect(() =>
       controllerWith(RequirePermissions(required), Public()),
     ).toThrow(/SyntheticController\.run declara su acceso más de una vez/);
+  });
+
+  describe('con un decorador intermedio que sustituye la función (L-2)', () => {
+    /** Como un decorador de caché o trazas que no copia los metadatos. */
+    const Wrap = (): MethodDecorator => (_target, _key, descriptor) => {
+      const original = descriptor.value as (...args: unknown[]) => unknown;
+      const wrapper = function (this: unknown, ...args: unknown[]) {
+        return original.apply(this, args);
+      };
+      descriptor.value = wrapper as typeof descriptor.value;
+    };
+
+    it('detecta @Public sobre @RequirePermissions', () => {
+      expect(() => {
+        class WrappedController {
+          @Public()
+          @Wrap()
+          @RequirePermissions('widgets:read')
+          run() {
+            return { ok: true };
+          }
+        }
+        return WrappedController;
+      }).toThrow(/WrappedController\.run declara su acceso más de una vez/);
+    });
+
+    it('detecta @RequirePermissions sobre @Public', () => {
+      expect(() => {
+        class WrappedController {
+          @RequirePermissions('widgets:read')
+          @Wrap()
+          @Public()
+          run() {
+            return { ok: true };
+          }
+        }
+        return WrappedController;
+      }).toThrow(/WrappedController\.run declara su acceso más de una vez/);
+    });
+
+    it('otro método y un método sobrescrito declaran el suyo', () => {
+      class ParentController {
+        @Public()
+        @Wrap()
+        run() {
+          return { ok: true };
+        }
+
+        @Public()
+        other() {
+          return { ok: true };
+        }
+      }
+      class ChildController extends ParentController {
+        @RequirePermissions('widgets:read')
+        override run() {
+          return { ok: true };
+        }
+      }
+      const run = Object.getOwnPropertyDescriptor(
+        ChildController.prototype,
+        'run',
+      )?.value as object;
+      expect(getRouteAccess(run)?.kind).toBe('permissions');
+    });
   });
 
   it('getRouteAccess devuelve lo declarado o undefined', () => {

@@ -34,10 +34,17 @@ export function permissionScopesIn(
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
-/** `Array.from` convierte los huecos en `undefined`; `every` los saltaría. */
-const isStringList = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  Array.from<unknown>(value).every((item) => typeof item === 'string');
+/**
+ * Copia de una lista de strings, o `undefined` si no lo es. Lee por índice: los
+ * huecos cuentan como `undefined` y no se usa ningún método ni iterador propio
+ * del array recibido.
+ */
+function copyStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const { length } = value;
+  const copy = Array.from({ length }, (_, i): unknown => value[i]);
+  return copy.every((item) => typeof item === 'string') ? copy : undefined;
+}
 
 /** `true` solo si el contexto cumple su tipo en tiempo de ejecución. */
 export function isAuthorizationContext(
@@ -51,8 +58,8 @@ export function isAuthorizationContext(
     (context.scope === 'platform'
       ? context.tenantId === null
       : isId(context.tenantId)) &&
-    isStringList(context.companyIds) &&
-    isStringList(context.permissions)
+    copyStringList(context.companyIds) !== undefined &&
+    copyStringList(context.permissions) !== undefined
   );
 }
 
@@ -67,14 +74,17 @@ export function hasPermissions(
   catalog: PermissionCatalog,
 ): boolean {
   if (!isAuthorizationContext(context)) return false;
-  if (!isStringList(required) || required.length === 0) return false;
+  // Se decide solo con copias validadas, no con los arrays recibidos.
+  const keys = copyStringList(required);
+  const granted = new Set(copyStringList(context.permissions));
+  if (!keys || keys.length === 0) return false;
   const scopes = permissionScopesIn(context.scope);
-  return required.every((key) => {
+  return keys.every((key) => {
     const permission = catalog.get(key);
     return (
       permission !== undefined &&
       scopes.includes(permission.scope) &&
-      context.permissions.includes(key)
+      granted.has(key)
     );
   });
 }

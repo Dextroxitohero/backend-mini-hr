@@ -4,7 +4,7 @@ Catálogo central de permisos, contexto de autorización y guard de rutas (05-rb
 
 ## Proteger una ruta
 
-`PermissionsGuard` es global (lo registra `RbacModule`) y deniega por defecto: cada método de un controller declara su acceso o responde `403`. Los decorators solo se aplican a métodos, no a la clase, y una sola vez.
+`PermissionsGuard` es global (lo registra `RbacModule`) y deniega por defecto: cada método de un controller declara su acceso o responde `403`. Los decorators solo se aplican a métodos, no a la clase, y una sola vez: declararlo dos veces en el mismo método impide cargar la clase, aunque haya otro decorador en medio.
 
 | Decorador                                                                                    | Acceso                                                                                                         |
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -24,7 +24,15 @@ Sin sesión, el guard responde `401`; sin permiso o con un contexto fuera de tip
 
 El contexto sale de `AUTHORIZATION_CONTEXT_PROVIDER`, nunca de datos que declare el cliente. El controller lo recibe con `@CurrentAuthorization()` y no debe pedirlo de nuevo.
 
-Una ruta montada directamente en el adaptador HTTP no pasa por los guards. Hoy solo lo hace `GET /api/v1/openapi.json`; `apps/api/src/api.module.spec.ts` falla si aparece otra o si una ruta no lleva decorador.
+### Qué garantiza el test de rutas
+
+Una ruta montada en el adaptador HTTP o con `app.use` no pasa por los guards. `apps/api/src/api.module.spec.ts` arranca `ApiModule` con `configureHttpApp`, recorre el router de Express y falla si:
+
+- una ruta no lleva decorador, salvo `GET /api/v1/openapi.json`, la única montada en el adaptador;
+- hay una ruta `@Public` distinta de `/health` y `/ready`;
+- las capas sin ruta (`app.use`, middleware de Nest) no son exactamente las de la lista cerrada del test, en ese orden y montadas en `/`. Añadir una capa exige añadirla a la lista y justificarla.
+
+No cubre lo que se monte fuera de `ApiModule` y `configureHttpApp` (por ejemplo, en `main.ts` o en el servidor HTTP de Node), ni lo que haga por dentro una capa de la lista.
 
 ## Recursos de otro tenant
 

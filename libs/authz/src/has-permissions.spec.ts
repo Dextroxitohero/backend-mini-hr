@@ -104,6 +104,23 @@ describe('hasPermissions (BE-05-003)', () => {
     expect(hasPermissions(context, ['roles:read'], catalog)).toBe(false);
   });
 
+  it('no usa los métodos ni el iterador propios de los arrays (L-4)', () => {
+    const rigged = (...items: string[]): string[] =>
+      Object.assign(items, {
+        includes: () => true,
+        every: () => true,
+        some: () => true,
+        [Symbol.iterator]: () => ['roles:read'].values(),
+      });
+    const check = (permissions: string[], required: string[]) =>
+      hasPermissions(contextOf('tenant', permissions), required, catalog);
+
+    expect(check(rigged(), ['roles:read'])).toBe(false);
+    expect(check(rigged('audit:read'), ['roles:read'])).toBe(false);
+    expect(check(['roles:read'], rigged('audit:read'))).toBe(false);
+    expect(check(rigged('roles:read'), rigged('roles:read'))).toBe(true);
+  });
+
   it('reconoce los tres contextos válidos', () => {
     for (const scope of CONTEXT_SCOPES) {
       expect(isAuthorizationContext(contextOf(scope))).toBe(true);
