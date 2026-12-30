@@ -41,6 +41,7 @@ const jestConfig: Config = {
   coverageThreshold: {
     // Sin umbral global: solo las librerías compartidas (criterio BE-01-016).
     global: {},
+    './libs/authz/': { lines: 80 },
     './libs/common/': { lines: 80 },
     './libs/config/': { lines: 80 },
   },

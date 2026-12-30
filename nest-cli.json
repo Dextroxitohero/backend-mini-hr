@@ -37,6 +37,15 @@
         "tsConfigPath": "apps/worker/tsconfig.app.json"
       }
     },
+    "authz": {
+      "type": "library",
+      "root": "libs/authz",
+      "entryFile": "index",
+      "sourceRoot": "libs/authz/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/authz/tsconfig.lib.json"
+      }
+    },
     "common": {
       "type": "library",
       "root": "libs/common",

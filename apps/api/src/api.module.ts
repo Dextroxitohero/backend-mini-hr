@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import type { ApiConfig } from '@app/config';
 import { HealthModule } from './health';
+import { RbacModule } from './modules/rbac';
 
 /**
  * Módulo raíz de la API interna. Cada módulo de dominio (P1+) vive en
@@ -26,6 +27,8 @@ export class ApiModule {
           redisUrl: config.REDIS_URL,
           timeoutMs: config.API_READINESS_TIMEOUT_MS,
         }),
+        // Catálogo de permisos y GET /api/v1/permissions (BE-05-002).
+        RbacModule.forRoot(),
       ],
     };
   }
