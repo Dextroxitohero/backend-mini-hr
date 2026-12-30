@@ -7,6 +7,7 @@ export type {
 export { ERROR_CATALOG, ERROR_CODE_FORMAT, codeForStatus } from './error-codes';
 export type { BaseErrorCode } from './error-codes';
 export { HttpErrorFilter, normalizeException } from './http-error.filter';
+export { ignoreCacheConditionals } from './ignore-cache-conditionals.middleware';
 export {
   REQUEST_ID_HEADER,
   RequestContext,
