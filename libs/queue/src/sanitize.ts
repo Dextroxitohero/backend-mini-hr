@@ -6,8 +6,8 @@ export const REDACTED = '***';
 
 /**
  * Tope de lo que se examina antes de redactar: acota el coste del recorrido
- * ante mensajes enormes. El resultado final se trunca a
- * `MAX_FAILED_REASON_LENGTH`, muy por debajo.
+ * ante mensajes enormes. El corte descarta el último token (`boundInput`). El
+ * resultado final se trunca a `MAX_FAILED_REASON_LENGTH`, muy por debajo.
  */
 const MAX_SCANNED_LENGTH = 4_096;
 
@@ -18,6 +18,7 @@ const MAX_SCANNED_LENGTH = 4_096;
 
 // Fin del token de una URL: el userinfo no cruza espacios, comillas ni `<>`.
 const URL_TOKEN_END = /[\s"'<>]/g;
+const TOKEN_BOUNDARY = new RegExp(URL_TOKEN_END.source);
 const SCHEME_CHAR = /[a-z0-9+.-]/i;
 
 // Clave sensible dentro de un tramo `[\w.-]+`: `password`, `REDIS_PASSWORD`, `api-key`...
@@ -196,6 +197,36 @@ export function redactSecrets(text: string): string {
   return redactUserinfo(out, ambiguousUserinfoEnd);
 }
 
+/**
+ * Primeros `MAX_SCANNED_LENGTH` caracteres sin el último token, que puede estar
+ * partido (BE-01-FIX-06): `redis://u:clave` sin su `@`, un JWT sin firma o
+ * `Bearer abc` no se reconocen como credenciales. Se descarta siempre, aunque
+ * el corte caiga justo al final del token.
+ *
+ * Basta con el último: las reglas que necesitan ver el final de una credencial
+ * (URL, JWT) no salen de su token, y un valor entre comillas sin cerrar se
+ * redacta hasta el final. Se recorre hacia atrás: `/[^\s"'<>]*$/` sería
+ * cuadrática.
+ */
+function boundInput(text: string): string {
+  if (text.length <= MAX_SCANNED_LENGTH) return text;
+  let end = MAX_SCANNED_LENGTH;
+  while (end > 0 && !TOKEN_BOUNDARY.test(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
+/** Trunca un texto ya redactado sin partir un `***`. */
+function truncateRedacted(text: string): string {
+  let end = MAX_FAILED_REASON_LENGTH;
+  for (let back = REDACTED.length - 1; back > 0; back -= 1) {
+    if (text.startsWith(REDACTED, MAX_FAILED_REASON_LENGTH - back)) {
+      end = MAX_FAILED_REASON_LENGTH - back;
+      break;
+    }
+  }
+  return text.slice(0, end);
+}
+
 export interface SanitizedError {
   readonly errorName: string;
   /** Mensaje sin credenciales, truncado y sin stack trace. */
@@ -203,22 +234,23 @@ export interface SanitizedError {
 }
 
 /**
- * Error apto para logs y DLQ: primero redacta credenciales y después trunca
- * (truncar antes podría dejar media credencial sin reconocer). Nunca incluye
- * el stack (revela rutas y datos).
+ * Error apto para logs y DLQ: acota la entrada sin dejar credenciales partidas,
+ * redacta y después trunca. `…` indica que falta texto. Nunca incluye el stack
+ * (revela rutas y datos).
  */
 export function sanitizeError(error: unknown): SanitizedError {
   const err = error instanceof Error ? error : new Error(String(error));
   const rawMessage = typeof err.message === 'string' ? err.message : '';
-  const message = redactSecrets(rawMessage.slice(0, MAX_SCANNED_LENGTH));
+  const message = redactSecrets(boundInput(rawMessage));
   return {
     errorName:
       typeof err.name === 'string' && ERROR_NAME.test(err.name)
         ? err.name
         : 'Error',
     failedReason:
-      message.length > MAX_FAILED_REASON_LENGTH
-        ? `${message.slice(0, MAX_FAILED_REASON_LENGTH)}…`
+      message.length > MAX_FAILED_REASON_LENGTH ||
+      rawMessage.length > MAX_SCANNED_LENGTH
+        ? `${truncateRedacted(message)}…`
         : message,
   };
 }

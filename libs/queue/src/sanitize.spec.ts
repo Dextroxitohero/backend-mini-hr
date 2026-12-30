@@ -296,7 +296,12 @@ describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
     ' ',
   ])('4096 caracteres de %j en menos de 50 ms', (unit) => {
     // Con y sin final que obligue a llegar hasta él.
-    for (const message of [fill(unit), `${fill(unit).slice(0, -4)}=x@h`]) {
+    // El último supera el tope: además se corta y se descarta un token.
+    for (const message of [
+      fill(unit),
+      `${fill(unit).slice(0, -4)}=x@h`,
+      fill(unit).repeat(25),
+    ]) {
       const error = new Error(message);
       const start = performance.now();
       sanitizeError(error);
@@ -331,9 +336,80 @@ describe('sanitizeError', () => {
   });
 
   it('acota mensajes enormes antes de examinar', () => {
-    const { failedReason } = sanitizeError(new Error('a'.repeat(100_000)));
+    const { failedReason } = sanitizeError(new Error('ab '.repeat(50_000)));
     expect(failedReason).toHaveLength(MAX_FAILED_REASON_LENGTH + 1);
   });
+
+  // BE-01-FIX-06 (LOW-2 de QA de BE-01-FIX-05).
+  describe('corte de la entrada a 4096 caracteres', () => {
+    const SCANNED = 4_096;
+    // Al redactarse, este relleno deja el corte dentro de los 500 visibles.
+    const pad = (length: number) => `password="${'x'.repeat(length - 12)}" `;
+    const reasonOf = (message: string) =>
+      sanitizeError(new Error(message)).failedReason;
+
+    it('URL partida justo antes de la @', () => {
+      const url = 'redis://u:CLAVE-SINTETICA';
+      const message = `${pad(SCANNED - url.length)}${url}@h.example.test`;
+      expect(message[SCANNED]).toBe('@');
+      expect(reasonOf(message)).toBe(`password="${REDACTED}" …`);
+    });
+
+    it('URL con una contraseña más larga que el tope', () => {
+      expect(reasonOf(`fallo redis://u:${'CLAVE'.repeat(2_000)}@h`)).toBe(
+        'fallo …',
+      );
+    });
+
+    it.each([
+      ['URL Redis', 'redis://u:MARCA-MARCA-MARCA@h.example.test'],
+      ['URL HTTP', 'https://u:MARCA?MARCA#MARCA@h.example.test/x'],
+      ['esquema pegado', 'url_redis://u:MARCA-MARCA@h.example.test'],
+      ['clave=valor', 'REDIS_PASSWORD=MARCA-MARCA-MARCA'],
+      ['clave en la query', 'https://h.example.test?token=MARCA@MARCA'],
+      ['valor entre comillas', 'secret: "MARCA MARCA \\" MARCA MARCA"'],
+      ['JSON', '{"api_key":"MARCA MARCA MARCA","token":"MARCA"}'],
+      [
+        'JSON escapado',
+        String.raw`{\"password\":\"MARCA MARCA \\\"MARCA\\\" MARCA\"}`,
+      ],
+      ['Authorization', 'Authorization: Bearer MARCA.MARCA-MARCA'],
+      ['Bearer suelto', '401 Bearer MARCA.MARCA-MARCA'],
+      ['JWT', 'jwt eyJMARCA.MARCA.MARCA'],
+    ])('%s: ningún punto de corte deja ver una parte', (_caso, credential) => {
+      for (let visible = 0; visible <= credential.length; visible += 1) {
+        const reason = reasonOf(
+          `${pad(SCANNED - visible)}${credential} ${'fin '.repeat(20)}`,
+        );
+        expect(reason).toContain(REDACTED);
+        // Ni siquiera la primera letra del marcador.
+        expect(reason).not.toContain('M');
+      }
+    });
+
+    it('con 4096 caracteres exactos no se descarta nada (caso negativo)', () => {
+      const tail = 'final-completo';
+      const message = `${pad(SCANNED - tail.length)}${tail}`;
+      expect(message).toHaveLength(SCANNED);
+      expect(reasonOf(message)).toBe(`password="${REDACTED}" ${tail}`);
+      expect(reasonOf(`${message}!`)).toBe(`password="${REDACTED}" …`);
+    });
+  });
+
+  it.each([0, 1, 2, 3])(
+    'el truncado final no parte un *** (%i caracteres dentro)',
+    (inside) => {
+      const key = ' token=';
+      const start = MAX_FAILED_REASON_LENGTH - inside;
+      const prefix = `${'x'.repeat(start - key.length)}${key}`;
+      const { failedReason } = sanitizeError(
+        new Error(`${prefix}${SECRET} fin`),
+      );
+      expect(failedReason).toBe(
+        inside === 3 ? `${prefix}${REDACTED}…` : `${prefix}…`,
+      );
+    },
+  );
 
   it('nombre de error no identificable → "Error" (sin inyección)', () => {
     const err = new Error('x');
