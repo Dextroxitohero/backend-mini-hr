@@ -126,11 +126,12 @@ export function createApiProxy(options: ApiProxyOptions) {
       discardBody(req, res, options.maxBodyBytes);
     };
 
-    const logFailure = (msg: string, reason: string): void =>
+    const logFailure = (msg: string, reason: string): void => {
       options.logger.error(
         { msg, method: req.method, path: url.pathname, reason },
         'ApiProxy',
       );
+    };
 
     let settled = false;
     const fail = (error: AppException, cause?: Error): void => {
