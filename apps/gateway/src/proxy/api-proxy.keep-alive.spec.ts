@@ -33,6 +33,8 @@ interface Reply {
  */
 class RawClient {
   private buffer = '';
+  /** Respuesta en curso: se analiza una vez, no con cada trozo recibido. */
+  private pending?: { head: string; bodyStart: number; total: number };
   private closed = false;
   private wake: () => void = () => undefined;
 
@@ -65,21 +67,27 @@ class RawClient {
   /** Siguiente respuesta (todas llevan `Content-Length`). */
   async next(): Promise<Reply> {
     for (;;) {
-      const end = this.buffer.indexOf('\r\n\r\n');
-      if (end >= 0) {
-        const head = this.buffer.slice(0, end);
-        const length = Number(/content-length: (\d+)/i.exec(head)?.[1]);
-        const total = end + 4 + length;
-        if (this.buffer.length >= total) {
-          const body = this.buffer.slice(end + 4, total);
-          this.buffer = this.buffer.slice(total);
-          const connection = /^connection: (.*)$/im.exec(head)?.[1];
-          return { status: Number(head.split(' ')[1]), connection, body };
-        }
+      this.pending ??= this.parseHead();
+      if (this.pending && this.buffer.length >= this.pending.total) {
+        const { head, bodyStart, total } = this.pending;
+        this.pending = undefined;
+        const body = this.buffer.slice(bodyStart, total);
+        this.buffer = this.buffer.slice(total);
+        const connection = /^connection: (.*)$/im.exec(head)?.[1];
+        return { status: Number(head.split(' ')[1]), connection, body };
       }
       if (this.closed) throw new Error('conexión cerrada sin respuesta');
       await new Promise<void>((resolve) => (this.wake = resolve));
     }
+  }
+
+  private parseHead() {
+    const end = this.buffer.indexOf('\r\n\r\n');
+    if (end < 0) return undefined;
+    const head = this.buffer.slice(0, end);
+    const length = Number(/content-length: (\d+)/i.exec(head)?.[1]);
+    const bodyStart = end + 4;
+    return { head, bodyStart, total: bodyStart + length };
   }
 
   /** Bytes recibidos hasta que el servidor cierra la conexión. */
@@ -301,6 +309,13 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
     },
   );
 
+  // Con `maxSockets: 1`, si el cuerpo no cabe en los búferes del sistema, el
+  // agente no suelta su socket hasta que el Gateway lo destruye: cada 413 cuesta
+  // `CLOSE_GRACE_MS` antes de la siguiente petición. Por eso las 20 secuencias se
+  // reparten entre agentes simultáneos y el timeout cuenta ese margen.
+  const AGENTS = 10;
+  const ROUNDS = 2;
+
   // 3 veces el límite: el cuerpo siempre supera también el tope de descarte.
   it.each<[string, number, boolean]>([
     ['Content-Length, algo mayor', MAX_BODY_BYTES + FIRST_PART_BYTES, false],
@@ -317,23 +332,30 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
         });
         req.resume();
       });
-      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-      try {
-        for (let i = 0; i < 20; i++) {
-          const rejected = await postWith(agent, port, size, chunked);
-          expect(rejected).toMatchObject({ status: 413, connection: 'close' });
-          expect(JSON.parse(rejected.body)).toMatchObject({
-            error: { code: 'PAYLOAD_TOO_LARGE' },
-          });
-          expect(await postWith(agent, port, 200)).toMatchObject({
-            status: 200,
-            body: 'ok',
-          });
+      const runAgent = async (): Promise<void> => {
+        const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+        try {
+          for (let i = 0; i < ROUNDS; i++) {
+            const rejected = await postWith(agent, port, size, chunked);
+            expect(rejected).toMatchObject({
+              status: 413,
+              connection: 'close',
+            });
+            expect(JSON.parse(rejected.body)).toMatchObject({
+              error: { code: 'PAYLOAD_TOO_LARGE' },
+            });
+            expect(await postWith(agent, port, 200)).toMatchObject({
+              status: 200,
+              body: 'ok',
+            });
+          }
+        } finally {
+          agent.destroy();
         }
-      } finally {
-        agent.destroy();
-      }
+      };
+      await Promise.all(Array.from({ length: AGENTS }, runAgent));
     },
+    ROUNDS * CLOSE_GRACE_MS + 5_000,
   );
 
   // Sin tope, el Gateway leería los 8 MiB y respondería a la siguiente petición.
