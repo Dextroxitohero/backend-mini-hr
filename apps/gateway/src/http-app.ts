@@ -9,8 +9,8 @@ import { createApiProxy } from './proxy/api-proxy';
 /**
  * Descarta las cabeceras condicionales de caché: el Gateway no responde `304`
  * (contracts/API.md §5.1). Quitar el `ETag` no basta, porque Express responde
- * `304` a `If-None-Match: *` aunque la respuesta no lo lleve. Se registra antes del proxy para
- * que tampoco lleguen a la API interna.
+ * `304` a `If-None-Match: *` aunque la respuesta no lo lleve. Se registra antes
+ * del proxy para que tampoco lleguen a la API interna.
  */
 function ignoreCacheConditionals(
   req: Request,
