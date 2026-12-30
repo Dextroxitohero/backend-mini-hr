@@ -59,7 +59,11 @@ describe('esquemas por app', () => {
         NODE_ENV: 'test',
         ...SYNTHETIC_SECRETS,
       }),
-    ).toEqual({ NODE_ENV: 'test', REDIS_URL: SYNTHETIC_SECRETS.REDIS_URL });
+    ).toEqual({
+      NODE_ENV: 'test',
+      REDIS_URL: SYNTHETIC_SECRETS.REDIS_URL,
+      WORKER_SHUTDOWN_TIMEOUT_MS: 8_000,
+    });
   });
 
   it('rechazan una zona horaria de servidor distinta de UTC', () => {
@@ -107,6 +111,36 @@ describe('api', () => {
     expect(message).not.toContain('db.internal');
     expect(message).not.toContain('solo-prueba-unitaria');
   });
+});
+
+describe('worker', () => {
+  const env = { NODE_ENV: 'production', ...SYNTHETIC_SECRETS };
+
+  it.each(['1000', '20000', '300000'])(
+    'WORKER_SHUTDOWN_TIMEOUT_MS acepta %s',
+    (value) => {
+      expect(
+        loadConfig(workerConfigSchema, {
+          ...env,
+          WORKER_SHUTDOWN_TIMEOUT_MS: value,
+        }),
+      ).toMatchObject({ WORKER_SHUTDOWN_TIMEOUT_MS: Number(value) });
+    },
+  );
+
+  it.each(['0', '999', '300001', '1.5', 'nunca'])(
+    'WORKER_SHUTDOWN_TIMEOUT_MS rechaza %s (caso negativo)',
+    (value) => {
+      expect(() =>
+        loadConfig(workerConfigSchema, {
+          ...env,
+          WORKER_SHUTDOWN_TIMEOUT_MS: value,
+        }),
+      ).toThrow(
+        'WORKER_SHUTDOWN_TIMEOUT_MS: debe ser un entero entre 1000 y 300000',
+      );
+    },
+  );
 });
 
 describe('timeouts de readiness', () => {

@@ -2,12 +2,7 @@ import { EventEmitter } from 'node:events';
 import { Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationShutdown } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { ConfigValidationError, loadConfig } from '@app/config';
 import { armShutdownDeadline } from './shutdown-deadline';
-import {
-  DEFAULT_SHUTDOWN_TIMEOUT_MS,
-  workerProcessConfigSchema,
-} from './worker-config';
 
 /** Proceso de mentira: ni señales reales ni salida del proceso de Jest. */
 class FakeProcess extends EventEmitter {
@@ -97,35 +92,4 @@ describe('armShutdownDeadline', () => {
     expect(() => jest.advanceTimersByTime(timeoutMs)).toThrow('stdout');
     expect(target.exit).toHaveBeenCalledWith(1);
   });
-});
-
-describe('WORKER_SHUTDOWN_TIMEOUT_MS', () => {
-  const env = {
-    NODE_ENV: 'test',
-    REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
-  };
-
-  it('usa el valor por defecto o el del entorno', () => {
-    expect(loadConfig(workerProcessConfigSchema, env)).toMatchObject({
-      WORKER_SHUTDOWN_TIMEOUT_MS: DEFAULT_SHUTDOWN_TIMEOUT_MS,
-    });
-    expect(
-      loadConfig(workerProcessConfigSchema, {
-        ...env,
-        WORKER_SHUTDOWN_TIMEOUT_MS: '20000',
-      }),
-    ).toMatchObject({ WORKER_SHUTDOWN_TIMEOUT_MS: 20_000 });
-  });
-
-  it.each(['0', '999', '300001', '1.5', 'nunca'])(
-    'rechaza %s (caso negativo)',
-    (value) => {
-      expect(() =>
-        loadConfig(workerProcessConfigSchema, {
-          ...env,
-          WORKER_SHUTDOWN_TIMEOUT_MS: value,
-        }),
-      ).toThrow(ConfigValidationError);
-    },
-  );
 });

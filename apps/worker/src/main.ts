@@ -1,8 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { JsonLogger, logLevelsFor } from '@app/common';
-import { loadConfig, loadEnvFile } from '@app/config';
+import { loadConfig, loadEnvFile, workerConfigSchema } from '@app/config';
 import { armShutdownDeadline } from './shutdown-deadline';
-import { workerProcessConfigSchema } from './worker-config';
 import { WorkerModule } from './worker.module';
 
 const logger = new JsonLogger({ service: 'worker' });
@@ -10,7 +9,7 @@ const logger = new JsonLogger({ service: 'worker' });
 async function bootstrap(): Promise<void> {
   loadEnvFile();
   // Fail-fast: configuración inválida o secreto ausente impide arrancar.
-  const config = loadConfig(workerProcessConfigSchema);
+  const config = loadConfig(workerConfigSchema);
   logger.setLogLevels(logLevelsFor(config.NODE_ENV));
 
   const app = await NestFactory.createApplicationContext(
