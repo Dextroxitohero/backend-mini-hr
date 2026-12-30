@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { Agent, createServer, request } from 'node:http';
 import type { RequestListener, Server } from 'node:http';
 import { connect } from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
@@ -20,6 +20,7 @@ const FIRST_PART_BYTES = 64 * 1024;
 
 interface Reply {
   status: number;
+  connection?: string;
   body: string;
 }
 
@@ -82,6 +83,45 @@ class RawClient {
   }
 }
 
+/** `POST` con un cliente HTTP real; resuelve al recibir toda la respuesta. */
+function postWith(
+  agent: Agent,
+  port: number,
+  size: number,
+  chunked = false,
+): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        agent,
+        port,
+        host: '127.0.0.1',
+        method: 'POST',
+        path: '/api/v1/cosas',
+        headers: chunked
+          ? { 'transfer-encoding': 'chunked' }
+          : { 'content-length': size },
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('error', reject);
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            connection: res.headers.connection,
+            body,
+          }),
+        );
+      },
+    );
+    // Tras la respuesta completa, un corte de la subida ya no importa.
+    req.on('error', reject);
+    req.end(Buffer.alloc(size, 'x'));
+  });
+}
+
 const post = (framing: string) =>
   `POST /api/v1/cosas HTTP/1.1\r\nHost: app.test\r\nX-Request-Id: req-1\r\n${framing}\r\n\r\n`;
 const GET_NEXT =
@@ -102,6 +142,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
   let app: NestExpressApplication | undefined;
   let upstream: Server;
   let client: RawClient;
+  let port: number;
 
   async function start(onPost: RequestListener): Promise<void> {
     upstream = createServer((req, res) => {
@@ -133,7 +174,8 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
     configureHttpApp(app, config, silentLogger);
     await app.listen(0, '127.0.0.1');
     const server = app.getHttpServer();
-    client = await RawClient.open((server.address() as AddressInfo).port);
+    port = (server.address() as AddressInfo).port;
+    client = await RawClient.open(port);
   }
 
   afterEach(async () => {
@@ -189,7 +231,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
     },
   );
 
-  it('sigue aplicando el límite de cuerpo: 413 y la conexión sigue útil', async () => {
+  it('sigue aplicando el límite de cuerpo: 413 completo y cierre anunciado', async () => {
     let received = 0;
     await start((req) => {
       req.on('data', (chunk: Buffer) => (received += chunk.length));
@@ -207,9 +249,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
     });
     expect(received).toBeLessThanOrEqual(MAX_BODY_BYTES);
 
-    client.write('\r\n0\r\n\r\n');
-    client.write(GET_NEXT);
-    expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+    await expect(client.next()).rejects.toThrow('conexión cerrada');
   });
 
   describe.each([404, 401, 413])(
@@ -234,6 +274,41 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
         expect(await client.next()).toEqual({ status, body: 'no' });
         expect(await client.next()).toEqual({ status: 200, body: 'ok' });
       });
+    },
+  );
+
+  // 3 veces el límite: el cuerpo siempre supera también el tope de descarte.
+  it.each<[string, number, boolean]>([
+    ['Content-Length, algo mayor', MAX_BODY_BYTES + FIRST_PART_BYTES, false],
+    ['Content-Length, 3 veces mayor', 3 * MAX_BODY_BYTES, false],
+    ['chunked, 3 veces mayor', 3 * MAX_BODY_BYTES, true],
+  ])(
+    'agente keep-alive, 413 (%s): lo recibe completo y la siguiente petición funciona',
+    async (_label, size, chunked) => {
+      await start((req, res) => {
+        req.on('error', () => undefined);
+        req.on('end', () => {
+          res.writeHead(200, { 'content-length': 2 });
+          res.end('ok');
+        });
+        req.resume();
+      });
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+      try {
+        for (let i = 0; i < 20; i++) {
+          const rejected = await postWith(agent, port, size, chunked);
+          expect(rejected).toMatchObject({ status: 413, connection: 'close' });
+          expect(JSON.parse(rejected.body)).toMatchObject({
+            error: { code: 'PAYLOAD_TOO_LARGE' },
+          });
+          expect(await postWith(agent, port, 200)).toMatchObject({
+            status: 200,
+            body: 'ok',
+          });
+        }
+      } finally {
+        agent.destroy();
+      }
     },
   );
 

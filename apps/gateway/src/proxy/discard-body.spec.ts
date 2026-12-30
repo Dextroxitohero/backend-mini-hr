@@ -1,11 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
-import { DISCARD_TIMEOUT_MS, discardBody } from './discard-body';
+import {
+  CLOSE_GRACE_MS,
+  closeAfterResponse,
+  DISCARD_TIMEOUT_MS,
+  discardBody,
+} from './discard-body';
 
 const MAX_BYTES = 16;
 
 function setup() {
-  const socket = new PassThrough();
+  const socket = Object.assign(new PassThrough(), {
+    destroySoon: jest.fn(),
+  });
   const req = Object.assign(new PassThrough(), { socket });
   const res = Object.assign(new PassThrough(), {
     headersSent: false,
@@ -18,10 +25,24 @@ function setup() {
       res as unknown as ServerResponse,
       MAX_BYTES,
     );
-  return { socket, req, res, start };
+  const close = () =>
+    closeAfterResponse(
+      req as unknown as IncomingMessage,
+      res as unknown as ServerResponse,
+    );
+  return { socket, req, res, start, close };
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
+
+/** Fin de escritura ya enviado; `destroy` solo tras el margen. */
+function expectGracefulClose(socket: PassThrough): void {
+  expect(socket.writableEnded).toBe(true);
+  jest.advanceTimersByTime(CLOSE_GRACE_MS - 1);
+  expect(socket.destroyed).toBe(false);
+  jest.advanceTimersByTime(1);
+  expect(socket.destroyed).toBe(true);
+}
 
 describe('discardBody', () => {
   beforeEach(() =>
@@ -54,7 +75,7 @@ describe('discardBody', () => {
 
     t.res.end();
     await tick();
-    expect(t.socket.destroyed).toBe(true);
+    expectGracefulClose(t.socket);
   });
 
   it('con la respuesta a medias: espera a que termine y cierra', async () => {
@@ -67,7 +88,29 @@ describe('discardBody', () => {
 
     t.res.end();
     await tick();
-    expect(t.socket.destroyed).toBe(true);
+    expectGracefulClose(t.socket);
+  });
+
+  it('closeAfterResponse: el destroySoon de Node no se salta el margen', async () => {
+    const t = setup();
+    const { destroySoon } = t.socket;
+    t.close();
+    t.res.end();
+    t.socket.destroySoon();
+    await tick();
+    expect(destroySoon).not.toHaveBeenCalled();
+    expectGracefulClose(t.socket);
+  });
+
+  it('closeAfterResponse: si el cliente cierra antes, no deja el temporizador vivo', async () => {
+    const t = setup();
+    t.close();
+    t.res.end();
+    await tick();
+    expect(jest.getTimerCount()).toBe(1);
+    t.socket.destroy();
+    await tick();
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('si el cliente se va, no deja el temporizador vivo', async () => {

@@ -6,7 +6,7 @@ import type { TransformCallback } from 'node:stream';
 import { AppException } from '@app/common';
 import type { LoggerService } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
-import { discardBody } from './discard-body';
+import { closeAfterResponse, discardBody } from './discard-body';
 import {
   buildClientResponseHeaders,
   buildUpstreamHeaders,
@@ -71,7 +71,8 @@ class BodyLimit extends Transform {
  * (error del Gateway, fallo de la API interna o respuesta de esta sin leerlo
  * entero, cierre o no su conexión), el resto se descarta con tope: ver
  * `discardBody`. Sin eso, la conexión keep-alive queda bloqueada y la siguiente
- * petición se cuelga.
+ * petición se cuelga. El 413 no descarta: responde `Connection: close` y cierra
+ * con margen (`closeAfterResponse`).
  */
 export function createApiProxy(options: ApiProxyOptions) {
   const base = new URL(options.target);
@@ -92,7 +93,9 @@ export function createApiProxy(options: ApiProxyOptions) {
 
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > options.maxBodyBytes) {
-      discardBody(req, res, options.maxBodyBytes);
+      // Ya se sabe que no cabe: no se lee, y se anuncia el cierre para que el
+      // cliente no reutilice la conexión.
+      closeAfterResponse(req, res);
       next(new AppException('PAYLOAD_TOO_LARGE'));
       return;
     }
@@ -181,8 +184,15 @@ export function createApiProxy(options: ApiProxyOptions) {
     });
 
     limit.on('error', (error) => {
-      drain();
       if (error instanceof BodyTooLargeError) {
+        if (!settled) {
+          // Sin `Content-Length` no se sabe cuánto falta: igual que arriba, se
+          // anuncia el cierre en vez de prometer una conexión que quizá se corte.
+          discarding = true;
+          req.unpipe(limit);
+          closeAfterResponse(req, res);
+        }
+        drain();
         fail(new AppException('PAYLOAD_TOO_LARGE'));
       } else {
         fail(new AppException('BAD_REQUEST'));

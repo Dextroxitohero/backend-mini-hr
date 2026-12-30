@@ -8,7 +8,7 @@ import { AppException } from '@app/common';
 import type { Request, Response } from 'express';
 import { createApiProxy } from './api-proxy';
 import type { UpstreamRequestFn } from './api-proxy';
-import { DISCARD_TIMEOUT_MS } from './discard-body';
+import { CLOSE_GRACE_MS, DISCARD_TIMEOUT_MS } from './discard-body';
 
 /** Doble de ClientRequest: recibe el cuerpo y expone timeout/eventos. */
 class FakeUpstream extends PassThrough {
@@ -31,6 +31,7 @@ class FakeResponse extends PassThrough {
   status?: number;
   sentHeaders?: OutgoingHttpHeaders;
   headersSent = false;
+  setHeader = jest.fn();
   body: Buffer[] = [];
   constructor() {
     super();
@@ -231,15 +232,13 @@ describe('createApiProxy', () => {
     afterEach(() => jest.useRealTimers());
 
     type Setup = ReturnType<typeof setup>;
-    it.each<[string, string, (t: Setup) => void]>([
-      ['413 por Content-Length', '17', () => undefined],
-      ['502', '16', (t) => t.upstream.emit('error', new Error('reset'))],
-      ['respuesta anticipada de la API', '16', (t) => t.reply(404, {}, 'no')],
-    ])('%s: cierra la conexión al agotarlo', async (_label, length, settle) => {
+    it.each<[string, (t: Setup) => void]>([
+      ['502', (t) => t.upstream.emit('error', new Error('reset'))],
+      ['respuesta anticipada de la API', (t) => t.reply(404, {}, 'no')],
+    ])('%s: cierra la conexión al agotarlo', async (_label, settle) => {
       const t = setup();
       const req = fakeRequest('/api/v1/x', {
         method: 'POST',
-        headers: { 'content-length': length },
         body: 'x',
         unfinished: true,
       });
@@ -250,6 +249,26 @@ describe('createApiProxy', () => {
       expect(t.res.writableFinished).toBe(true);
 
       jest.advanceTimersByTime(DISCARD_TIMEOUT_MS - 1);
+      expect(req.socket.destroyed).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(req.socket.destroyed).toBe(true);
+    });
+
+    it('413 por Content-Length: no lee, anuncia el cierre y solo espera el margen', async () => {
+      const t = setup();
+      const req = fakeRequest('/api/v1/x', {
+        method: 'POST',
+        headers: { 'content-length': '17' },
+        body: 'x',
+        unfinished: true,
+      });
+      t.next.mockImplementation(() => t.res.end());
+      t.run(req);
+      await tick();
+      expect(t.res.setHeader).toHaveBeenCalledWith('Connection', 'close');
+      expect(req.readableFlowing).toBe(false);
+
+      jest.advanceTimersByTime(CLOSE_GRACE_MS - 1);
       expect(req.socket.destroyed).toBe(false);
       jest.advanceTimersByTime(1);
       expect(req.socket.destroyed).toBe(true);
