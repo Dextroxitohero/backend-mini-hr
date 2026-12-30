@@ -11,9 +11,9 @@ import { sanitizeError } from './sanitize';
 type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
 
 /**
- * Puerto de conciliación de la DLQ (BE-01-FIX-03). Lo invoca quien planifique
- * el barrido (cron, `upsertJobScheduler`, endpoint operativo...): esta
- * librería no trae scheduler propio. Ver `DeadLetterQueue.reconcile`.
+ * Puerto de conciliación de la DLQ (BE-01-FIX-03). Lo invocan el
+ * barrido periódico (`DeadLetterReconcileModule`) o un operador. Ver
+ * `DeadLetterQueue.reconcile`.
  */
 export interface DeadLetterReconciler {
   reconcile(options?: ReconcileOptions): Promise<ReconcileReport>;

@@ -16,6 +16,7 @@ export {
   buildDeadLetter,
   deadLetterJobId,
   isFinalFailure,
+  replayJobId,
 } from './dead-letter';
 export type {
   DeadLetterOutcome,
@@ -33,6 +34,14 @@ export {
 export type { FailedEventOutcome } from './dead-letter-processor';
 export { QueueDeadLetterReconciler } from './dead-letter-reconciler';
 export type { DeadLetterReconciler } from './dead-letter-reconciler';
+export {
+  DEAD_LETTER_RECONCILE_QUEUE,
+  DEFAULT_RECONCILE_INTERVAL_MS,
+  DeadLetterReconcileModule,
+  DeadLetterReconcileScheduler,
+  resolveReconcileSchedule,
+} from './dead-letter-scheduler';
+export type { ReconcileScheduleOptions } from './dead-letter-scheduler';
 export { REDACTED, redactSecrets, sanitizeError } from './sanitize';
 export type { SanitizedError } from './sanitize';
 export {

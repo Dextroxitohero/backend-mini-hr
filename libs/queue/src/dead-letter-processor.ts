@@ -41,8 +41,8 @@ export function InjectDeadLetterQueue(queueName: string): ParameterDecorator {
  *   todo job que esté en `failed` de la cola original sin `dl-<id>`. Cubre
  *   caída del proceso entre `moveToFailed` y el alta en la DLQ, error al
  *   escribir en la DLQ (`'error'` aquí), un `failed` que no llegó a emitirse
- *   y Workers sin `DeadLetterProcessor`. Hay que planificarla fuera (puerto
- *   `DeadLetterReconciler`; sin scheduler en esta librería).
+ *   y Workers sin `DeadLetterProcessor`. `DeadLetterReconcileModule`
+ *   (importado por el Worker) la planifica para cada subclase registrada.
  *
  * No redefinas `onFailed` (perdería `@OnWorkerEvent('failed')` y con él el
  * paso a la DLQ): el constructor lo rechaza. Para añadir lógica usa
@@ -60,7 +60,8 @@ export abstract class DeadLetterProcessor<
   T = unknown,
   R = unknown,
 > extends ContextualProcessor<T, R> {
-  protected readonly deadLetter: DeadLetterQueue;
+  /** Público para que la conciliación periódica comparta la misma instancia. */
+  readonly deadLetter: DeadLetterQueue;
 
   constructor(dlq: DlqQueue | DeadLetterQueue) {
     super();

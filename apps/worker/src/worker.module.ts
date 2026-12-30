@@ -1,6 +1,6 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import type { WorkerConfig } from '@app/config';
-import { QueueModule } from '@app/queue';
+import { DeadLetterReconcileModule, QueueModule } from '@app/queue';
 import { WorkerLifecycleService } from './worker-lifecycle.service';
 
 /**
@@ -8,14 +8,18 @@ import { WorkerLifecycleService } from './worker-lifecycle.service';
  * política de reintentos/DLQ de `@app/queue`. Los processors de cada dominio
  * (p. ej. correo, 07-notifications) extienden `DeadLetterProcessor` de
  * `@app/queue` (contexto + paso automático a `<cola>.dlq`) y se registran aquí con
- * `QueueModule.registerQueue(...)`.
+ * `QueueModule.registerQueue(...)`. `DeadLetterReconcileModule` los descubre y
+ * concilia periódicamente cada cola con su DLQ; no hay que registrar nada más.
  */
 @Module({})
 export class WorkerModule {
   static register(config: Pick<WorkerConfig, 'REDIS_URL'>): DynamicModule {
     return {
       module: WorkerModule,
-      imports: [QueueModule.forRoot({ redisUrl: config.REDIS_URL })],
+      imports: [
+        QueueModule.forRoot({ redisUrl: config.REDIS_URL }),
+        DeadLetterReconcileModule.register(),
+      ],
       providers: [WorkerLifecycleService],
     };
   }
