@@ -87,7 +87,18 @@ const post = (framing: string) =>
 const GET_NEXT =
   'GET /api/v1/siguiente HTTP/1.1\r\nHost: app.test\r\nX-Request-Id: req-2\r\n\r\n';
 
-describe('Gateway: keep-alive tras un fallo a media subida (BE-01-FIX-08)', () => {
+/** Responde tras el primer trozo, no lee más y deja viva su conexión. */
+const replyWithoutReading =
+  (status: number): RequestListener =>
+  (req, res) => {
+    req.once('data', () => {
+      req.pause();
+      res.writeHead(status, { 'content-length': 2 });
+      res.end('no');
+    });
+  };
+
+describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', () => {
   let app: NestExpressApplication | undefined;
   let upstream: Server;
   let client: RawClient;
@@ -200,4 +211,62 @@ describe('Gateway: keep-alive tras un fallo a media subida (BE-01-FIX-08)', () =
     client.write(GET_NEXT);
     expect(await client.next()).toEqual({ status: 200, body: 'ok' });
   });
+
+  describe.each([404, 401, 413])(
+    'la API interna responde %i sin leer el cuerpo y mantiene su conexión',
+    (status) => {
+      it('cuerpo partido: la conexión sigue útil', async () => {
+        await start(replyWithoutReading(status));
+        client.write(post(`Content-Length: ${BODY_BYTES}`));
+        client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
+        expect(await client.next()).toEqual({ status, body: 'no' });
+
+        client.write(Buffer.alloc(BODY_BYTES - FIRST_PART_BYTES, 'x'));
+        client.write(GET_NEXT);
+        expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+      });
+
+      it('cuerpo de golpe: la conexión sigue útil', async () => {
+        await start(replyWithoutReading(status));
+        client.write(post(`Content-Length: ${BODY_BYTES}`));
+        client.write(Buffer.alloc(BODY_BYTES, 'x'));
+        client.write(GET_NEXT);
+        expect(await client.next()).toEqual({ status, body: 'no' });
+        expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+      });
+    },
+  );
+
+  // Sin tope, el Gateway leería los 8 MiB y respondería a la siguiente petición.
+  it.each<[string, number, string, RequestListener]>([
+    [
+      '413 del Gateway',
+      413,
+      `Content-Length: ${8 * MAX_BODY_BYTES}`,
+      () => undefined,
+    ],
+    ['502', 502, 'Transfer-Encoding: chunked', (req) => req.socket.destroy()],
+    [
+      'respuesta anticipada de la API',
+      401,
+      'Transfer-Encoding: chunked',
+      replyWithoutReading(401),
+    ],
+  ])(
+    'tope de bytes tras %s: responde %i y cierra al superarlo',
+    async (_label, status, framing, onPost) => {
+      await start(onPost);
+      const chunked = framing.startsWith('Transfer');
+      const size = 8 * MAX_BODY_BYTES;
+      client.write(post(framing));
+      if (chunked) client.write(`${size.toString(16)}\r\n`);
+      client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
+      expect((await client.next()).status).toBe(status);
+
+      client.write(Buffer.alloc(size - FIRST_PART_BYTES, 'x'));
+      if (chunked) client.write('\r\n0\r\n\r\n');
+      client.write(GET_NEXT);
+      await expect(client.next()).rejects.toThrow('conexión cerrada');
+    },
+  );
 });

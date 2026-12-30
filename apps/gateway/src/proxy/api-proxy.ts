@@ -6,6 +6,7 @@ import type { TransformCallback } from 'node:stream';
 import { AppException } from '@app/common';
 import type { LoggerService } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
+import { discardBody } from './discard-body';
 import {
   buildClientResponseHeaders,
   buildUpstreamHeaders,
@@ -66,11 +67,11 @@ class BodyLimit extends Transform {
  * - API interna caída, error de red o inactividad > `timeoutMs` → 502 UPSTREAM_ERROR;
  * - `304` de la API interna (no hay condicionales que lo justifiquen) → 502 UPSTREAM_ERROR.
  *
- * Si la API interna deja de leer antes de que el cliente termine de subir el
- * cuerpo, el resto se lee y se descarta: sin eso, la conexión keep-alive queda
- * bloqueada y la siguiente petición se cuelga. Se prefiere a `Connection: close`
- * porque cerrar con datos sin leer provoca un RST que puede hacer perder el 502.
- * Nada se acumula en memoria y el `requestTimeout` de Node acota la duración.
+ * Si la petición se resuelve antes de que el cliente termine de subir el cuerpo
+ * (error del Gateway, fallo de la API interna o respuesta de esta sin leerlo
+ * entero, cierre o no su conexión), el resto se descarta con tope: ver
+ * `discardBody`. Sin eso, la conexión keep-alive queda bloqueada y la siguiente
+ * petición se cuelga.
  */
 export function createApiProxy(options: ApiProxyOptions) {
   const base = new URL(options.target);
@@ -84,13 +85,14 @@ export function createApiProxy(options: ApiProxyOptions) {
       return;
     }
     if (resolved.kind === 'invalid') {
+      discardBody(req, res, options.maxBodyBytes);
       next(new AppException('BAD_REQUEST'));
       return;
     }
 
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > options.maxBodyBytes) {
-      req.resume();
+      discardBody(req, res, options.maxBodyBytes);
       next(new AppException('PAYLOAD_TOO_LARGE'));
       return;
     }
@@ -105,9 +107,12 @@ export function createApiProxy(options: ApiProxyOptions) {
     });
 
     const limit = new BodyLimit(options.maxBodyBytes);
+    let discarding = false;
     const drain = (): void => {
+      if (discarding) return;
+      discarding = true;
       req.unpipe(limit);
-      req.resume();
+      discardBody(req, res, options.maxBodyBytes);
     };
 
     let settled = false;
@@ -154,6 +159,13 @@ export function createApiProxy(options: ApiProxyOptions) {
         );
         upstreamRes.pipe(res);
         upstreamRes.on('error', () => res.destroy());
+        // La API ya respondió: lo que falte del cuerpo no le sirve. Si no lo
+        // leyó, `pipe` esperaría un `drain` que no llega. Su conexión queda a
+        // media petición y no se puede reutilizar.
+        upstreamRes.on('end', () => {
+          if (!upstream.writableFinished) upstream.destroy();
+          drain();
+        });
       },
     );
 
@@ -163,9 +175,6 @@ export function createApiProxy(options: ApiProxyOptions) {
     upstream.on('error', (error) =>
       fail(new AppException('UPSTREAM_ERROR'), error),
     );
-    // También si respondió antes de leer todo el cuerpo y cerró la conexión:
-    // `fail` ya no actúa. Tras una petición completa no tiene efecto.
-    upstream.on('close', drain);
     // Si el cliente se va antes de terminar, no dejar la petición interna viva.
     res.on('close', () => {
       if (!res.writableFinished) upstream.destroy();

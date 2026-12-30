@@ -8,6 +8,7 @@ import { AppException } from '@app/common';
 import type { Request, Response } from 'express';
 import { createApiProxy } from './api-proxy';
 import type { UpstreamRequestFn } from './api-proxy';
+import { DISCARD_TIMEOUT_MS } from './discard-body';
 
 /** Doble de ClientRequest: recibe el cuerpo y expone timeout/eventos. */
 class FakeUpstream extends PassThrough {
@@ -49,6 +50,8 @@ function fakeRequest(
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    /** El cliente no termina de subir el cuerpo. */
+    unfinished?: boolean;
   } = {},
 ) {
   const req = Object.assign(new PassThrough(), {
@@ -57,8 +60,10 @@ function fakeRequest(
     headers: { 'x-request-id': 'req-1', host: 'app.test', ...opts.headers },
     ip: '198.51.100.4',
     protocol: 'https',
+    socket: new PassThrough(),
   });
-  req.end(opts.body ?? '');
+  if (opts.unfinished) req.write(opts.body ?? '');
+  else req.end(opts.body ?? '');
   return req;
 }
 
@@ -217,5 +222,57 @@ describe('createApiProxy', () => {
     t.upstream.emit('error', new Error('reset'));
     expect(t.next).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalledWith(expect.any(AppException));
+  });
+
+  describe('tope de tiempo al descartar el cuerpo', () => {
+    beforeEach(() =>
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] }),
+    );
+    afterEach(() => jest.useRealTimers());
+
+    type Setup = ReturnType<typeof setup>;
+    it.each<[string, string, (t: Setup) => void]>([
+      ['413 por Content-Length', '17', () => undefined],
+      ['502', '16', (t) => t.upstream.emit('error', new Error('reset'))],
+      ['respuesta anticipada de la API', '16', (t) => t.reply(404, {}, 'no')],
+    ])('%s: cierra la conexión al agotarlo', async (_label, length, settle) => {
+      const t = setup();
+      const req = fakeRequest('/api/v1/x', {
+        method: 'POST',
+        headers: { 'content-length': length },
+        body: 'x',
+        unfinished: true,
+      });
+      t.next.mockImplementation(() => t.res.end());
+      t.run(req);
+      settle(t);
+      await tick();
+      expect(t.res.writableFinished).toBe(true);
+
+      jest.advanceTimersByTime(DISCARD_TIMEOUT_MS - 1);
+      expect(req.socket.destroyed).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(req.socket.destroyed).toBe(true);
+    });
+  });
+
+  it('respuesta anticipada: suelta la petición interna y no le envía más cuerpo', async () => {
+    const t = setup();
+    const req = fakeRequest('/api/v1/x', {
+      method: 'POST',
+      body: 'a',
+      unfinished: true,
+    });
+    t.run(req);
+    await tick();
+    t.reply(404, {}, 'no');
+    await tick();
+    req.end('b');
+    await tick();
+
+    expect(t.upstream.destroyed).toBe(true);
+    expect(Buffer.concat(t.upstream.received).toString()).toBe('a');
+    expect(req.readableEnded).toBe(true);
+    expect(req.socket.destroyed).toBe(false);
   });
 });
