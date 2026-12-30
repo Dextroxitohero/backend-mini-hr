@@ -27,7 +27,8 @@ export class ApiModule {
           redisUrl: config.REDIS_URL,
           timeoutMs: config.API_READINESS_TIMEOUT_MS,
         }),
-        // Catálogo de permisos y GET /api/v1/permissions (BE-05-002).
+        // Catálogo de permisos, GET /api/v1/permissions (BE-05-002) y guard
+        // global de permisos para todas las rutas (BE-05-003).
         RbacModule.forRoot(),
       ],
     };

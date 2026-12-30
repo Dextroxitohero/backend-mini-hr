@@ -1,20 +1,23 @@
-import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
+import { Controller, Get, Header } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
-import type { Request } from 'express';
-import { AUTHORIZATION_CONTEXT_PROVIDER, PERMISSION_SCOPES } from '@app/authz';
-import type { AuthorizationContextProvider, Permission } from '@app/authz';
+import {
+  CurrentAuthorization,
+  PERMISSION_SCOPES,
+  RequirePermissions,
+} from '@app/authz';
+import type { AuthorizationContext, Permission } from '@app/authz';
 import { ListPermissionsUseCase } from './list-permissions.use-case';
 
 @Controller('permissions')
 export class PermissionsController {
-  constructor(
-    @Inject(AUTHORIZATION_CONTEXT_PROVIDER)
-    private readonly contextProvider: AuthorizationContextProvider,
-    private readonly listPermissions: ListPermissionsUseCase,
-  ) {}
+  constructor(private readonly listPermissions: ListPermissionsUseCase) {}
 
   /** `GET /api/v1/permissions` (contracts/API.md §11.2), sin paginar. */
   @Get()
+  @RequirePermissions({
+    tenant: 'permissions:read',
+    platform: 'platform-permissions:read',
+  })
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Permisos asignables en el ámbito activo',
@@ -44,8 +47,9 @@ export class PermissionsController {
       },
     },
   })
-  async list(@Req() request: Request): Promise<{ items: Permission[] }> {
-    const context = await this.contextProvider.getContext(request);
+  list(@CurrentAuthorization() context: AuthorizationContext): {
+    items: Permission[];
+  } {
     return { items: this.listPermissions.execute(context) };
   }
 }

@@ -1,6 +1,43 @@
 # `@app/authz`
 
-Catálogo central de permisos y puerto del contexto de autorización (05-rbac, ADR-008).
+Catálogo central de permisos, contexto de autorización y guard de rutas (05-rbac, ADR-008).
+
+## Proteger una ruta
+
+`PermissionsGuard` es global (lo registra `RbacModule`) y deniega por defecto: cada método de un controller declara su acceso o responde `403`. Los decorators solo se aplican a métodos, no a la clase, y una sola vez.
+
+| Decorador                                                                                    | Acceso                                                                                                         |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `@RequirePermissions('roles:read', 'audit:read')`                                            | Exige **todos** los permisos                                                                                   |
+| `@RequirePermissions({ tenant: 'permissions:read', platform: 'platform-permissions:read' })` | Exige los del ámbito del contexto activo; admite una lista por ámbito. Un ámbito que no aparece responde `403` |
+| `@Public()`                                                                                  | Sin sesión ni permisos                                                                                         |
+
+Cada contexto solo puede usar permisos de sus ámbitos, aunque declare otros:
+
+| Contexto   | Ámbitos de permiso          |
+| ---------- | --------------------------- |
+| `platform` | `platform`                  |
+| `tenant`   | `tenant`, `company`, `self` |
+| `self`     | `self`                      |
+
+Sin sesión, el guard responde `401`; sin permiso o con un contexto fuera de tipo, `403`. Ambas respuestas llevan `Cache-Control: no-store`.
+
+El contexto sale de `AUTHORIZATION_CONTEXT_PROVIDER`, nunca de datos que declare el cliente. El controller lo recibe con `@CurrentAuthorization()` y no debe pedirlo de nuevo.
+
+Una ruta montada directamente en el adaptador HTTP no pasa por los guards. Hoy solo lo hace `GET /api/v1/openapi.json`; `apps/api/src/api.module.spec.ts` falla si aparece otra o si una ruta no lleva decorador.
+
+## Recursos de otro tenant
+
+El guard no conoce el recurso, así que lo comprueba el caso de uso después de cargarlo:
+
+```ts
+const role = await this.roles.findById(roleId);
+assertSameTenant(context, role); // 404 si no existe o es de otro tenant
+```
+
+## Sustituir la evaluación (BE-05-004)
+
+El guard pregunta a `PermissionEvaluator`. Hoy `ContextPermissionEvaluator` usa la función pura `hasPermissions` con los permisos que trae el contexto. El resolutor de permiso efectivo debe extender `PermissionEvaluator` y sustituir ese proveedor en `AuthzModule.forRoot`; el guard y los decorators no cambian.
 
 ## Registrar los permisos de un módulo
 
@@ -26,7 +63,9 @@ Hay un solo catálogo por aplicación, y se registra una sola vez.
 
 ## Qué impide arrancar
 
-- Registrar `AuthzModule` más de una vez: dos `forRoot`, `RbacModule.forRoot()` junto a `AuthzModule.forRoot()`, o importar además `AuthzModule` sin `forRoot`.
+- Registrar `AuthzModule` más de una vez: dos `forRoot`, `RbacModule.forRoot()` junto a `AuthzModule.forRoot()`, importar además `AuthzModule` sin `forRoot`, o hacerlo con una subclase.
+- Que otro módulo provea `PermissionCatalog` por su cuenta.
+- Un `@RequirePermissions` con un permiso que no esté en el catálogo o que ningún contexto de su ámbito pueda cumplir.
 - Una clave repetida, aunque cambie el `scope`.
 - Una clave que no sea un `string` con el formato `<recurso-en-kebab-case>:<acción>`, un `scope` desconocido o una descripción vacía.
 - Un recurso `platform-*` con otro `scope`, o `scope: 'platform'` sin ese prefijo.

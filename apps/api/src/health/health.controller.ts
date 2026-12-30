@@ -1,4 +1,5 @@
 import { Controller, Get, Header, HttpStatus, Res } from '@nestjs/common';
+import { Public } from '@app/authz';
 import type { Response } from 'express';
 import { ReadinessService } from './readiness.service';
 
@@ -13,6 +14,7 @@ export class HealthController {
 
   /** Liveness: el proceso responde. No consulta dependencias. */
   @Get('health')
+  @Public()
   @Header('Cache-Control', 'no-store')
   health(): { status: 'ok' } {
     return { status: 'ok' };
@@ -20,6 +22,7 @@ export class HealthController {
 
   /** Readiness: 200 si PostgreSQL y Redis responden; si no, 503 con el mismo cuerpo. */
   @Get('ready')
+  @Public()
   @Header('Cache-Control', 'no-store')
   async ready(@Res() res: Response): Promise<void> {
     const body = await this.readiness.check();

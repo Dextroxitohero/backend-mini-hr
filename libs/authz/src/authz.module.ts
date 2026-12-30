@@ -10,6 +10,11 @@ import {
   PermissionCatalog,
   createPermissionCatalog,
 } from './permission-catalog';
+import {
+  ContextPermissionEvaluator,
+  PermissionEvaluator,
+} from './permission-evaluator';
+import { RouteAccessValidator } from './route-access.validator';
 
 export interface AuthzModuleOptions {
   /** Listas de permisos de otros módulos; las de 05-rbac ya van incluidas. */
@@ -22,15 +27,28 @@ export interface AuthzModuleOptions {
  */
 @Module({})
 export class AuthzModule {
-  /** Lanza al arrancar si la aplicación registra el módulo más de una vez. */
+  /** Lanza al arrancar si la aplicación tiene más de un catálogo. */
   constructor(modules: ModulesContainer) {
-    const registrations = [...modules.values()].filter(
-      ({ metatype }) => metatype === AuthzModule,
+    const all = [...modules.values()];
+    const registrations = all.filter(
+      ({ metatype }) =>
+        metatype === AuthzModule || metatype.prototype instanceof AuthzModule,
     );
     if (registrations.length > 1) {
       throw new Error(
         `AuthzModule está registrado ${registrations.length} veces y solo se admite una: ` +
           'reúne todas las listas de permisos en un único forRoot({ permissions }) (libs/authz/README.md)',
+      );
+    }
+    const others = all.filter(
+      (module) =>
+        !registrations.includes(module) &&
+        module.providers.has(PermissionCatalog),
+    );
+    if (others.length > 0) {
+      throw new Error(
+        'Solo AuthzModule puede proveer PermissionCatalog (libs/authz/README.md); ' +
+          `también lo hace: ${others.map(({ name }) => name).join(', ')}`,
       );
     }
   }
@@ -49,8 +67,15 @@ export class AuthzModule {
           provide: AUTHORIZATION_CONTEXT_PROVIDER,
           useClass: NoSessionAuthorizationContextProvider,
         },
+        // BE-05-004 sustituye aquí la evaluación por el resolutor.
+        { provide: PermissionEvaluator, useClass: ContextPermissionEvaluator },
+        RouteAccessValidator,
       ],
-      exports: [PermissionCatalog, AUTHORIZATION_CONTEXT_PROVIDER],
+      exports: [
+        PermissionCatalog,
+        AUTHORIZATION_CONTEXT_PROVIDER,
+        PermissionEvaluator,
+      ],
     };
   }
 }

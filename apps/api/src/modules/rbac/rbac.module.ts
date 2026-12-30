@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
-import { AuthzModule } from '@app/authz';
+import { APP_GUARD } from '@nestjs/core';
+import { AuthzModule, PermissionsGuard } from '@app/authz';
 import type { AuthzModuleOptions } from '@app/authz';
 import { ListPermissionsUseCase } from './list-permissions.use-case';
 import { PermissionsController } from './permissions.controller';
@@ -17,7 +18,11 @@ export class RbacModule {
       module: RbacModule,
       imports: [AuthzModule.forRoot(options)],
       controllers: [PermissionsController],
-      providers: [ListPermissionsUseCase],
+      providers: [
+        ListPermissionsUseCase,
+        // Global: protege las rutas de todos los módulos de la aplicación.
+        { provide: APP_GUARD, useClass: PermissionsGuard },
+      ],
     };
   }
 }

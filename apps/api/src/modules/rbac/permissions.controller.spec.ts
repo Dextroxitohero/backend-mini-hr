@@ -160,12 +160,14 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
   it('sin sesión (adaptador por defecto) responde 401 con envelope', async () => {
     const res = await getPermissions();
     expect(res.status).toBe(401);
+    expect(res.cacheControl).toBe('no-store');
     expect(res.body).toEqual(envelope('UNAUTHENTICATED'));
   });
 
   it('ignora un contexto inyectado en cabeceras: sigue en 401', async () => {
     const res = await getPermissions(undefined, INJECTED_HEADERS);
     expect(res.status).toBe(401);
+    expect(res.cacheControl).toBe('no-store');
     expect(res.body).toEqual(envelope('UNAUTHENTICATED'));
   });
 
@@ -195,6 +197,7 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
   ])('403 con envelope: %s', async (_label, context) => {
     const res = await getPermissions(context);
     expect(res.status).toBe(403);
+    expect(res.cacheControl).toBe('no-store');
     expect(res.body).toEqual(envelope('FORBIDDEN'));
   });
 
@@ -212,6 +215,11 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
       'permissions con el permiso y un elemento no string',
       { permissions: ['permissions:read', 1] },
     ],
+    [
+      'permissions con un hueco (N-3)',
+      // eslint-disable-next-line no-sparse-arrays
+      { permissions: [, 'permissions:read'] },
+    ],
     ['permissions con arrays', { permissions: [['permissions:read']] }],
     ['permissions como string', { permissions: 'permissions:read' }],
     ['permissions ausente', { permissions: undefined }],
@@ -221,6 +229,7 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
       ...override,
     });
     expect(res.status).toBe(403);
+    expect(res.cacheControl).toBe('no-store');
     expect(res.body).toEqual(envelope('FORBIDDEN'));
   });
 

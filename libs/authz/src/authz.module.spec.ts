@@ -1,8 +1,11 @@
+import { Module } from '@nestjs/common';
+import type { ModuleMetadata } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
   AUTHORIZATION_CONTEXT_PROVIDER,
   AuthzModule,
   PermissionCatalog,
+  createPermissionCatalog,
 } from './index';
 import type {
   AuthorizationContextProvider,
@@ -83,6 +86,53 @@ describe('AuthzModule', () => {
           permissions: [list('aaa:read'), list('aaa:read', 'company')],
         }),
       ).toThrow(/clave duplicada/);
+    });
+
+    describe('N-1: un catálogo creado fuera de AuthzModule.forRoot', () => {
+      @Module({})
+      class AuthzSubclass extends AuthzModule {}
+      @Module({
+        providers: [
+          { provide: PermissionCatalog, useValue: createPermissionCatalog() },
+        ],
+        exports: [PermissionCatalog],
+      })
+      class OwnCatalogModule {}
+      @Module({ imports: [OwnCatalogModule] })
+      class NestedModule {}
+
+      const start = (...imports: NonNullable<ModuleMetadata['imports']>) =>
+        Test.createTestingModule({ imports }).compile();
+      const subclass = () => ({
+        ...AuthzModule.forRoot({ permissions: [list('bbb:read')] }),
+        module: AuthzSubclass,
+      });
+
+      it('una subclase junto a AuthzModule impide arrancar', async () => {
+        await expect(start(AuthzModule.forRoot(), subclass())).rejects.toThrow(
+          repeated,
+        );
+        await expect(start(subclass(), AuthzModule.forRoot())).rejects.toThrow(
+          repeated,
+        );
+      });
+
+      it.each([
+        ['directo', OwnCatalogModule],
+        ['anidado', NestedModule],
+      ])(
+        'un módulo que provee PermissionCatalog impide arrancar: %s',
+        async (_label, module) => {
+          const message =
+            /Solo AuthzModule puede proveer PermissionCatalog.*: OwnCatalogModule/;
+          await expect(start(AuthzModule.forRoot(), module)).rejects.toThrow(
+            message,
+          );
+          await expect(start(module, AuthzModule.forRoot())).rejects.toThrow(
+            message,
+          );
+        },
+      );
     });
 
     it('dos aplicaciones del mismo proceso no interfieren', async () => {

@@ -1,14 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { PermissionCatalog } from '@app/authz';
+import { PermissionCatalog, permissionScopesIn } from '@app/authz';
 import type { AuthorizationContext, Permission } from '@app/authz';
-import { authorizePermissionCatalog } from './authorize-permission-catalog';
 
-/** Permisos asignables en el ámbito del contexto activo. */
+/** Permisos asignables en el ámbito del contexto activo (contracts/API.md §11.2). */
 @Injectable()
 export class ListPermissionsUseCase {
   constructor(private readonly catalog: PermissionCatalog) {}
 
-  execute(context: AuthorizationContext | null): Permission[] {
-    return this.catalog.list(authorizePermissionCatalog(context));
+  execute(context: AuthorizationContext): Permission[] {
+    return this.catalog.list(permissionScopesIn(context.scope));
   }
 }
