@@ -27,7 +27,11 @@ class SendWelcomeProcessor extends DeadLetterProcessor<{ to: string }, void> {
 function memoryDlq() {
   const jobs = new Map<
     string,
-    { data: unknown; remove: () => Promise<void> }
+    {
+      data: unknown;
+      remove: () => Promise<void>;
+      updateData: (data: unknown) => Promise<void>;
+    }
   >();
   const queue = {
     name: 'email.dlq',
@@ -36,6 +40,8 @@ function memoryDlq() {
         jobs.set(opts.jobId, {
           data,
           remove: () => Promise.resolve(void jobs.delete(opts.jobId)),
+          updateData: (next) =>
+            Promise.resolve(void (jobs.get(opts.jobId)!.data = next)),
         });
       }
       return Promise.resolve({ id: opts.jobId });
@@ -211,7 +217,9 @@ describe('Worker: paso automático a la DLQ con contexto y saneado', () => {
     };
     await new DeadLetterQueue(queue as never).replay('42', target);
 
-    expect(target.add).toHaveBeenCalledWith('send-welcome', data);
+    expect(target.add).toHaveBeenCalledWith('send-welcome', data, {
+      jobId: `replay-42-${Date.UTC(2026, 11, 21, 10, 0, 0)}`,
+    });
     // El original sale de `failed` para que la conciliación no lo resucite.
     expect(target.getJob).toHaveBeenCalledWith('42');
     expect(original.remove).toHaveBeenCalledTimes(1);

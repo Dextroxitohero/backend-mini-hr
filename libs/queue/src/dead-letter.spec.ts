@@ -5,6 +5,7 @@ import {
   buildDeadLetter,
   deadLetterJobId,
   isFinalFailure,
+  replayJobId,
 } from './dead-letter';
 import type { DeadLetterPayload } from './dead-letter';
 import { wrapJobData } from './job-context';
@@ -48,9 +49,11 @@ type StoredJob = {
   attemptsMade: number;
   opts: { attempts?: number };
   failedReason?: string;
+  stacktrace?: string[];
   finishedOn?: number;
   remove: () => Promise<void>;
   isFailed: () => Promise<boolean>;
+  updateData: (data: unknown) => Promise<void>;
 };
 
 /** Cola en memoria con la parte de la API de BullMQ que usa DeadLetterQueue. */
@@ -71,6 +74,7 @@ class FakeQueue {
       opts: {},
       remove: () => Promise.resolve(void this.jobs.delete(id)),
       isFailed: () => Promise.resolve(stored.state === 'failed'),
+      updateData: (next) => Promise.resolve(void (stored.data = next)),
       ...fields,
     };
     this.jobs.set(id, stored);
@@ -413,6 +417,67 @@ describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
   });
 });
 
+describe('DeadLetterQueue.replay ante una caída (BE-01-FIX-04)', () => {
+  const REPLAY_ID = `replay-42-${NOW.getTime()}`;
+
+  async function setup() {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const target = new FakeQueue('email');
+    target.seedFailed('42');
+    const dlq = dlqFor(dlqQueue);
+    await dlq.handleFailed(job(), new Error('caído'), NOW);
+    return { dlqQueue, target, dlq, entry: dlqQueue.jobs.get('dl-42')! };
+  }
+  const replays = (target: FakeQueue) =>
+    [...target.jobs.keys()].filter((id) => id.startsWith('replay-'));
+
+  it('cae tras encolar, antes de anotarlo: repetir no duplica el job', async () => {
+    const { dlqQueue, target, dlq, entry } = await setup();
+    jest.spyOn(entry, 'updateData').mockRejectedValueOnce(new Error('caída'));
+
+    await expect(dlq.replay('42', target as never)).rejects.toThrow('caída');
+    expect(replays(target)).toEqual([REPLAY_ID]);
+    expect(dlqQueue.jobs.size).toBe(1);
+
+    expect(await dlq.replay('42', target as never)).toBe(REPLAY_ID);
+    expect(replays(target)).toEqual([REPLAY_ID]);
+    expect(target.jobs.has('42')).toBe(false);
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('cae antes de quitar la entrada y el reintento ya terminó y se borró: no se reencola', async () => {
+    const { dlqQueue, target, dlq, entry } = await setup();
+    const add = jest.spyOn(target, 'add');
+    jest.spyOn(entry, 'remove').mockRejectedValueOnce(new Error('caída'));
+
+    await expect(dlq.replay('42', target as never)).rejects.toThrow('caída');
+    target.jobs.delete(REPLAY_ID); // removeOnComplete
+
+    expect(await dlq.replay('42', target as never)).toBe(REPLAY_ID);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(replays(target)).toEqual([]);
+    expect(dlqQueue.jobs.size).toBe(0);
+  });
+
+  it('si no se pudo encolar, la entrada y el original siguen intactos (caso negativo)', async () => {
+    const { dlqQueue, target, dlq } = await setup();
+    jest.spyOn(target, 'add').mockRejectedValueOnce(new Error('redis caído'));
+    await expect(dlq.replay('42', target as never)).rejects.toThrow('redis');
+    expect(target.jobs.has('42')).toBe(true);
+    expect(dlqQueue.jobs.get('dl-42')!.data).not.toHaveProperty(
+      'replayedJobId',
+    );
+  });
+
+  it('otro fallo posterior con el mismo id original sí se reencola', () => {
+    const entry = { originalJobId: 'alta-1', failedAt: NOW.toISOString() };
+    expect(replayJobId(entry)).toBe(replayJobId({ ...entry }));
+    expect(
+      replayJobId({ ...entry, failedAt: '2026-12-18T06:00:00.000Z' }),
+    ).not.toBe(replayJobId(entry));
+  });
+});
+
 describe('DeadLetterQueue.reconcile (BE-01-FIX-03)', () => {
   const SECRET = 'clave-sintetica-conc';
   const envelope = (requestId: string) =>
@@ -559,6 +624,54 @@ describe('DeadLetterQueue.reconcile (BE-01-FIX-03)', () => {
       errorName: 'Error',
     });
   });
+
+  it.each<[string, string, unknown, string]>([
+    [
+      'UnrecoverableError',
+      'plantilla ausente',
+      [new UnrecoverableError('plantilla ausente').stack],
+      'UnrecoverableError',
+    ],
+    [
+      'última traza, no la primera',
+      'final',
+      ['RangeError: inicial\n    at x', 'TypeError: final\n    at y'],
+      'TypeError',
+    ],
+    [
+      'error de Node con código',
+      'URL inválida',
+      ['TypeError [ERR_INVALID_URL]: URL inválida\n    at x'],
+      'TypeError',
+    ],
+    [
+      'nombre propio sin sufijo Error, seguido del motivo',
+      'sin saldo',
+      ['SaldoInsuficiente: sin saldo\n    at x'],
+      'SaldoInsuficiente',
+    ],
+    // Negativos: nada que no sea claramente el nombre.
+    ['sin trazas', 'x', [], 'Error'],
+    ['stacktrace que no es una lista', 'x', 'TypeError: x', 'Error'],
+    ['traza no textual', 'x', [null], 'Error'],
+    ['traza sin cabecera', 'x', ['    at f (a.ts:1:1)'], 'Error'],
+    ['texto que no es un nombre', 'x', [`${SECRET}: otra cosa`], 'Error'],
+    ['prefijo que no va con el motivo', 'x', ['clave: otra cosa'], 'Error'],
+  ])(
+    'errorName real: %s',
+    async (_caso, failedReason, stacktrace, expected) => {
+      const { source, dlqQueue, dlq } = setup();
+      source.seedFailed('1', {
+        failedReason,
+        stacktrace: stacktrace as string[],
+      });
+      await dlq.reconcile(source as never);
+      const stored = dlqQueue.jobs.get('dl-1')!.data as DeadLetterPayload;
+      expect(stored).toMatchObject({ errorName: expected, failedReason });
+      expect(JSON.stringify(stored)).not.toContain(SECRET);
+      expect(JSON.stringify(stored)).not.toContain(' at ');
+    },
+  );
 
   it('DLQ de otra cola → rechaza sin leer failed (caso negativo)', async () => {
     const source = new FakeQueue('email');
