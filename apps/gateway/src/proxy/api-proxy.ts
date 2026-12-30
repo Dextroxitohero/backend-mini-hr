@@ -63,7 +63,8 @@ class BodyLimit extends Transform {
  * Errores (se entregan con `next(err)` al filtro global → envelope):
  * - ruta que escapa del prefijo → 400 BAD_REQUEST;
  * - cuerpo mayor a `maxBodyBytes` → 413 PAYLOAD_TOO_LARGE;
- * - API interna caída, error de red o inactividad > `timeoutMs` → 502 UPSTREAM_ERROR.
+ * - API interna caída, error de red o inactividad > `timeoutMs` → 502 UPSTREAM_ERROR;
+ * - `304` de la API interna (no hay condicionales que lo justifiquen) → 502 UPSTREAM_ERROR.
  */
 export function createApiProxy(options: ApiProxyOptions) {
   const base = new URL(options.target);
@@ -126,6 +127,11 @@ export function createApiProxy(options: ApiProxyOptions) {
       (upstreamRes) => {
         if (settled) {
           upstreamRes.resume();
+          return;
+        }
+        if (upstreamRes.statusCode === 304) {
+          upstreamRes.resume();
+          fail(new AppException('UPSTREAM_ERROR'), new Error('unexpected 304'));
           return;
         }
         settled = true;

@@ -34,7 +34,7 @@ const CLIENT_FORWARDING = new Set([
 ]);
 
 /** Cabeceras de la API interna que no deben llegar al cliente. */
-const RESPONSE_BLOCKLIST = new Set(['x-powered-by', 'server']);
+const RESPONSE_BLOCKLIST = new Set(['x-powered-by', 'server', 'etag']);
 
 /** Cabeceras nombradas en `Connection: a, b` también son de salto. */
 function connectionListed(headers: IncomingHttpHeaders): Set<string> {
@@ -93,8 +93,8 @@ export function buildUpstreamHeaders(
 
 /**
  * Cabeceras que el Gateway devuelve al cliente desde la API interna: sin
- * hop-by-hop, sin `x-mini-hr-*`, sin `X-Powered-By`/`Server`, y con el
- * `X-Request-Id` del Gateway.
+ * hop-by-hop, sin `x-mini-hr-*`, sin `X-Powered-By`/`Server`/`ETag`, y con
+ * el `X-Request-Id` del Gateway.
  */
 export function buildClientResponseHeaders(
   upstream: IncomingHttpHeaders,
