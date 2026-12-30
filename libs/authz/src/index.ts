@@ -20,8 +20,10 @@ export {
   PermissionCatalogError,
   createPermissionCatalog,
 } from './permission-catalog';
+export { PLATFORM_RESOURCES } from './platform-resources';
 export { RBAC_PERMISSIONS } from './rbac-permissions';
 export {
+  MEDICAL_RESOURCE_NAMES,
   MEDICAL_RESOURCE_TERMS,
   isMedicalResource,
 } from './sensitive-resources';

@@ -8,7 +8,10 @@ import { PermissionsController } from './permissions.controller';
 /** 05-rbac: roles, permisos y autorización contextual. */
 @Module({})
 export class RbacModule {
-  /** `permissions`: listas de permisos que registran los demás módulos. */
+  /**
+   * `permissions`: listas de permisos que registran los demás módulos. Ya
+   * incluye `AuthzModule`: registrarlo aparte impide arrancar.
+   */
   static forRoot(options: AuthzModuleOptions = {}): DynamicModule {
     return {
       module: RbacModule,

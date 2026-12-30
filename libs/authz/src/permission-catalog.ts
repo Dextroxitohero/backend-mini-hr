@@ -5,14 +5,14 @@ import type {
   PermissionScope,
 } from './permission';
 import { RBAC_PERMISSIONS } from './rbac-permissions';
-import { isMedicalResource } from './sensitive-resources';
+import { platformResourceRejection } from './platform-resources';
 
 /** `<recurso en kebab-case>:<acción en minúsculas>`. */
 const PERMISSION_KEY_FORMAT = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*):([a-z]+)$/;
 
 /** Definición de permiso inválida: error de programación que impide arrancar. */
 export class PermissionCatalogError extends Error {
-  constructor(key: string, reason: string) {
+  constructor(key: unknown, reason: string) {
     super(`Permiso inválido ${JSON.stringify(key)}: ${reason}`);
     this.name = 'PermissionCatalogError';
   }
@@ -45,8 +45,12 @@ export class PermissionCatalog {
     return this.byKey.get(key);
   }
 
-  /** Permisos de los ámbitos indicados, ordenados por `key`. */
-  list(scopes: readonly PermissionScope[] = PERMISSION_SCOPES): Permission[] {
+  /**
+   * Permisos de los ámbitos indicados, ordenados por `key`. Sin una lista de
+   * ámbitos devuelve vacío, nunca todo el catálogo.
+   */
+  list(scopes: readonly PermissionScope[]): Permission[] {
+    if (!Array.isArray(scopes)) return [];
     return [...this.byKey.values()]
       .filter((permission) => scopes.includes(permission.scope))
       .sort((a, b) => (a.key < b.key ? -1 : 1));
@@ -65,7 +69,8 @@ export function createPermissionCatalog(
 
 function toPermission(definition: PermissionDefinition): Permission {
   const { key, scope, description } = definition;
-  const match = PERMISSION_KEY_FORMAT.exec(key);
+  // `exec` convierte a texto: sin `typeof`, `['x:read']` pasaría.
+  const match = typeof key === 'string' && PERMISSION_KEY_FORMAT.exec(key);
   if (!match) {
     throw new PermissionCatalogError(
       key,
@@ -74,9 +79,12 @@ function toPermission(definition: PermissionDefinition): Permission {
   }
   const [, resource, action] = match;
   if (!PERMISSION_SCOPES.includes(scope)) {
-    throw new PermissionCatalogError(key, `scope desconocido "${scope}"`);
+    throw new PermissionCatalogError(
+      key,
+      `scope desconocido "${String(scope)}"`,
+    );
   }
-  if (description.trim() === '') {
+  if (typeof description !== 'string' || description.trim() === '') {
     throw new PermissionCatalogError(key, 'falta la descripción');
   }
   // Prefijo ⇔ ámbito: hace disjuntos los conjuntos de plataforma y de tenant.
@@ -93,11 +101,9 @@ function toPermission(definition: PermissionDefinition): Permission {
       `scope "platform" exige un recurso "${PLATFORM_RESOURCE_PREFIX}*"`,
     );
   }
-  if (scope === 'platform' && isMedicalResource(resource)) {
-    throw new PermissionCatalogError(
-      key,
-      'la plataforma no accede a expedientes médicos (05-rbac, regla 3)',
-    );
+  if (scope === 'platform') {
+    const rejection = platformResourceRejection(resource);
+    if (rejection) throw new PermissionCatalogError(key, rejection);
   }
   return Object.freeze({ key, resource, action, scope, description });
 }

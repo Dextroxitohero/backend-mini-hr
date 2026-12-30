@@ -1,4 +1,8 @@
 import {
+  MEDICAL_RESOURCE_NAMES,
+  MEDICAL_RESOURCE_TERMS,
+  PERMISSION_SCOPES,
+  PLATFORM_RESOURCES,
   PermissionCatalog,
   PermissionCatalogError,
   RBAC_PERMISSIONS,
@@ -6,6 +10,7 @@ import {
   isMedicalResource,
 } from './index';
 import type { PermissionDefinition, PermissionScope } from './index';
+import { platformResourceRejection } from './platform-resources';
 
 const define = (
   key: string,
@@ -18,7 +23,9 @@ describe('Catálogo de permisos (BE-05-002)', () => {
 
   describe('permisos iniciales', () => {
     it('contiene exactamente los de 05-rbac, ordenados por clave', () => {
-      expect(catalog.list().map((p) => [p.key, p.scope])).toEqual([
+      expect(
+        catalog.list(PERMISSION_SCOPES).map((p) => [p.key, p.scope]),
+      ).toEqual([
         ['audit:read', 'tenant'],
         ['permissions:read', 'tenant'],
         ['platform-permissions:read', 'platform'],
@@ -36,7 +43,7 @@ describe('Catálogo de permisos (BE-05-002)', () => {
     it('las claves son únicas y cumplen el formato, con descripción', () => {
       const keys = RBAC_PERMISSIONS.map((p) => p.key);
       expect(new Set(keys).size).toBe(keys.length);
-      for (const permission of catalog.list()) {
+      for (const permission of catalog.list(PERMISSION_SCOPES)) {
         expect(permission.key).toMatch(/^[a-z]+(-[a-z]+)*:[a-z]+$/);
         expect(permission.key).toBe(
           `${permission.resource}:${permission.action}`,
@@ -48,7 +55,9 @@ describe('Catálogo de permisos (BE-05-002)', () => {
     it('plataforma y tenant no comparten claves ni recursos', () => {
       const platform = catalog.list(['platform']);
       const tenant = catalog.list(['tenant', 'company', 'self']);
-      expect(platform.length + tenant.length).toBe(catalog.list().length);
+      expect(platform.length + tenant.length).toBe(
+        catalog.list(PERMISSION_SCOPES).length,
+      );
       const tenantKeys = new Set(tenant.map((p) => p.key));
       const tenantResources = new Set(tenant.map((p) => p.resource));
       for (const permission of platform) {
@@ -83,7 +92,7 @@ describe('Catálogo de permisos (BE-05-002)', () => {
     it('añade sus permisos a los de 05-rbac', () => {
       const extended = createPermissionCatalog([
         [define('widgets:read', 'company'), define('widgets:update', 'self')],
-        [define('platform-widgets:read', 'platform')],
+        [define('platform-roles:audit', 'platform')],
       ]);
       expect(extended.get('widgets:read')).toEqual({
         key: 'widgets:read',
@@ -93,7 +102,9 @@ describe('Catálogo de permisos (BE-05-002)', () => {
         description: 'Permiso sintético',
       });
       expect(extended.has('roles:read')).toBe(true);
-      expect(extended.list()).toHaveLength(RBAC_PERMISSIONS.length + 3);
+      expect(extended.list(PERMISSION_SCOPES)).toHaveLength(
+        RBAC_PERMISSIONS.length + 3,
+      );
     });
 
     it('rechaza una clave duplicada dentro de un módulo o entre módulos', () => {
@@ -162,22 +173,120 @@ describe('Catálogo de permisos (BE-05-002)', () => {
     });
 
     it.each([
-      'platform-medical-records:read',
-      'platform-tenant-medical-records:read',
-      'platform-health-records:read',
-      'platform-incapacidades:read',
-    ])('regla 3: rechaza el permiso de plataforma médico %s', (key) => {
-      expect(() => new PermissionCatalog([define(key, 'platform')])).toThrow(
-        /expedientes médicos/,
-      );
+      [['widgets:read']],
+      [new String('widgets:read')],
+      [undefined],
+      [null],
+      [1],
+    ])('rechaza una clave que no es string: %j', (key) => {
+      expect(
+        () => new PermissionCatalog([define(key as unknown as string)]),
+      ).toThrow(PermissionCatalogError);
     });
 
-    it('la regla 3 no bloquea recursos médicos de tenant ni nombres parecidos', () => {
-      const permissions = [
-        define('medical-records:read', 'company'),
-        define('platform-health-checks:read', 'platform'),
-      ];
-      expect(new PermissionCatalog(permissions).list()).toHaveLength(2);
+    it('rechaza una descripción que no es string', () => {
+      const description = ['texto'] as unknown as string;
+      expect(
+        () =>
+          new PermissionCatalog([
+            define('widgets:read', 'tenant', description),
+          ]),
+      ).toThrow(/falta la descripción/);
+    });
+  });
+
+  it.each([[undefined], [null], ['platform'], [[]]])(
+    'list(%j) devuelve vacío, nunca todos los ámbitos',
+    (scopes) => {
+      expect(catalog.list(scopes as unknown as PermissionScope[])).toEqual([]);
+    },
+  );
+
+  describe('recursos de plataforma (regla 3)', () => {
+    it('la lista cerrada es exactamente la revisada, inmutable y no médica', () => {
+      expect(PLATFORM_RESOURCES).toEqual([
+        'platform-roles',
+        'platform-permissions',
+      ]);
+      expect(Object.isFrozen(PLATFORM_RESOURCES)).toBe(true);
+      expect(PLATFORM_RESOURCES.filter(isMedicalResource)).toEqual([]);
+    });
+
+    it.each(['widgets', 'health-checks', 'role', 'tenant-roles'])(
+      'platform-%s no es médico, pero falla por no estar en la lista',
+      (name) => {
+        expect(isMedicalResource(`platform-${name}`)).toBe(false);
+        expect(
+          () =>
+            new PermissionCatalog([
+              define(`platform-${name}:read`, 'platform'),
+            ]),
+        ).toThrow(/PLATFORM_RESOURCES.*regla 3 \(ADR-008 y spec 05-rbac\)/);
+      },
+    );
+
+    it.each([
+      // Lista de la tarea; incluye todos los nombres de la sonda de QA.
+      'salud',
+      'perfiles-salud',
+      'examenes-salud',
+      'expedientes',
+      'expedientes-medicos',
+      'pacientes',
+      'diagnosticos',
+      'health',
+      'health-profiles',
+      'health-exams',
+      'health-records',
+      'employee-health',
+      'medical-records',
+      'medicalrecords',
+      // Singular, sin guiones y dentro de otro nombre.
+      'perfil-salud',
+      'examen-salud',
+      'expediente-medico',
+      'paciente',
+      'diagnostico',
+      'health-profile',
+      'medical-record',
+      'medicalrecord',
+      'perfilessalud',
+      'healthexams',
+      'employeehealth',
+      'tenant-medical-records',
+      'tenant-medicalrecords',
+      'tenant-health-profiles',
+      // Ya reservados antes de esta lista.
+      'patients',
+      'diagnoses',
+      'disabilities',
+      'incapacities',
+      'incapacidades',
+      'clinical-notes',
+    ])('platform-%s es médico: falla aunque esté en la lista', (name) => {
+      const resource = `platform-${name}`;
+      expect(
+        () => new PermissionCatalog([define(`${resource}:read`, 'platform')]),
+      ).toThrow(/expedientes médicos/);
+      expect(platformResourceRejection(resource, [resource])).toMatch(
+        /expedientes médicos/,
+      );
+      expect(isMedicalResource(name.toUpperCase())).toBe(true);
+    });
+
+    it('todo término reservado se reconoce a sí mismo', () => {
+      const reserved = [...MEDICAL_RESOURCE_TERMS, ...MEDICAL_RESOURCE_NAMES];
+      expect(reserved.filter((term) => !isMedicalResource(term))).toEqual([]);
+    });
+
+    it('un recurso técnico pasa si se añade a la lista', () => {
+      const resource = 'platform-health-checks';
+      expect(platformResourceRejection(resource, [resource])).toBeUndefined();
+    });
+
+    it('no bloquea recursos médicos de tenant', () => {
+      const medical = define('medical-records:read', 'company');
+      expect(new PermissionCatalog([medical]).has(medical.key)).toBe(true);
     });
   });
 });

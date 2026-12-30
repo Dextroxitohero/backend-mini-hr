@@ -1,7 +1,11 @@
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import type { OperationObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
-import { AUTHORIZATION_CONTEXT_PROVIDER } from '@app/authz';
+import {
+  AUTHORIZATION_CONTEXT_PROVIDER,
+  AuthzModule,
+  PermissionCatalog,
+} from '@app/authz';
 import type {
   AuthorizationContext,
   Permission,
@@ -192,6 +196,71 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
     const res = await getPermissions(context);
     expect(res.status).toBe(403);
     expect(res.body).toEqual(envelope('FORBIDDEN'));
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'sonda de QA: scope heredado y permissions [undefined]',
+      { scope: 'constructor', permissions: [undefined] },
+    ],
+    ['scope heredado', { scope: 'constructor' }],
+    ['scope desconocido', { scope: 'global' }],
+    ['scope ausente', { scope: undefined }],
+    ['scope como array', { scope: ['tenant'] }],
+    ['permissions con undefined', { permissions: [undefined] }],
+    [
+      'permissions con el permiso y un elemento no string',
+      { permissions: ['permissions:read', 1] },
+    ],
+    ['permissions con arrays', { permissions: [['permissions:read']] }],
+    ['permissions como string', { permissions: 'permissions:read' }],
+    ['permissions ausente', { permissions: undefined }],
+  ])('403 con un contexto fuera de tipo: %s', async (_label, override) => {
+    const res = await getPermissions({
+      ...tenantContext(['permissions:read']),
+      ...override,
+    } as unknown as AuthorizationContext);
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual(envelope('FORBIDDEN'));
+  });
+
+  describe('un solo catálogo por aplicación', () => {
+    const options = (key: string) => ({
+      permissions: [
+        [{ key, scope: 'tenant' as const, description: 'Sintético' }],
+      ],
+    });
+
+    it.each([
+      [
+        'RbacModule y AuthzModule',
+        () => [RbacModule.forRoot(), AuthzModule.forRoot(options('bbb:read'))],
+      ],
+      [
+        'dos RbacModule',
+        () => [
+          RbacModule.forRoot(options('aaa:read')),
+          RbacModule.forRoot(options('bbb:read')),
+        ],
+      ],
+    ])('no arranca con dos registros: %s', async (_label, imports) => {
+      await expect(
+        Test.createTestingModule({ imports: imports() }).compile(),
+      ).rejects.toThrow(/AuthzModule está registrado 2 veces/);
+    });
+
+    it('el endpoint y app.get(PermissionCatalog) ven el mismo', async () => {
+      const app = await createApp(tenantContext(['permissions:read']));
+      try {
+        const res = await fetch(`${await app.getUrl()}/api/v1/permissions`);
+        const visible = app
+          .get(PermissionCatalog)
+          .list(['tenant', 'company', 'self']);
+        expect(keysOf(await res.json())).toEqual(visible.map((p) => p.key));
+      } finally {
+        await app.close();
+      }
+    });
   });
 
   it('el documento OpenAPI declara la ruta y la forma de Permission', async () => {

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
 import {
   AUTHORIZATION_CONTEXT_PROVIDER,
   NoSessionAuthorizationContextProvider,
@@ -15,9 +16,25 @@ export interface AuthzModuleOptions {
   readonly permissions?: readonly (readonly PermissionDefinition[])[];
 }
 
-/** Catálogo de permisos y contexto de autorización para toda la aplicación. */
+/**
+ * Catálogo de permisos y contexto de autorización para toda la aplicación. Es
+ * global y se registra una sola vez; ver `libs/authz/README.md`.
+ */
 @Module({})
 export class AuthzModule {
+  /** Lanza al arrancar si la aplicación registra el módulo más de una vez. */
+  constructor(modules: ModulesContainer) {
+    const registrations = [...modules.values()].filter(
+      ({ metatype }) => metatype === AuthzModule,
+    );
+    if (registrations.length > 1) {
+      throw new Error(
+        `AuthzModule está registrado ${registrations.length} veces y solo se admite una: ` +
+          'reúne todas las listas de permisos en un único forRoot({ permissions }) (libs/authz/README.md)',
+      );
+    }
+  }
+
   /** Lanza al arrancar si algún permiso registrado es inválido. */
   static forRoot(options: AuthzModuleOptions = {}): DynamicModule {
     return {

@@ -100,9 +100,9 @@ describe('OpenAPI y versionado /api/v1 (BE-01-005)', () => {
       await app.close();
     });
 
-    it('es OpenAPI 3.x con versión de contrato 1.x y servidor /api/v1', () => {
+    it('es OpenAPI 3.x con la versión de contrato vigente y servidor /api/v1', () => {
       expect(document.openapi).toMatch(/^3\./);
-      expect(document.info.version).toMatch(/^1\.\d+\.\d+$/);
+      expect(document.info.version).toBe('1.1.0');
       expect(document.servers).toEqual([
         expect.objectContaining({ url: API_V1_PREFIX }),
       ]);
