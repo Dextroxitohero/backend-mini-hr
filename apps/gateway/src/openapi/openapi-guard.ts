@@ -1,5 +1,6 @@
 import { AppException } from '@app/common';
 import type { NextFunction, Request, Response } from 'express';
+import { discardUnusedBody } from '../proxy/discard-body';
 import { PROXIED_PREFIX, resolveUpstreamPath } from '../proxy/upstream-path';
 
 /** Documento OpenAPI que publica la API interna (contracts/API.md §2, §9). */
@@ -24,11 +25,12 @@ export function isOpenApiExposed(nodeEnv: string): boolean {
  * `/api/v1/openapi.json` sin reenviarlo, aunque la API interna se hubiera
  * configurado por error con otro `NODE_ENV`. Se compara la ruta normalizada
  * (sin query, `.`/`..` resueltos, sin distinguir mayúsculas ni barra final)
- * para que variantes de la URL no lo eludan. Registrar antes del proxy.
+ * para que variantes de la URL no lo eludan. Registrar antes del proxy. Al
+ * bloquear, descarta el cuerpo con tope (`maxBodyBytes`).
  */
-export function openApiGuard(nodeEnv: string) {
+export function openApiGuard(nodeEnv: string, maxBodyBytes: number) {
   const exposed = isOpenApiExposed(nodeEnv);
-  return (req: Request, _res: Response, next: NextFunction): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     if (exposed) {
       next();
       return;
@@ -39,6 +41,7 @@ export function openApiGuard(nodeEnv: string) {
         .replace(/\/+$/, '')
         .toLowerCase();
       if (path === OPENAPI_JSON_PATH) {
+        discardUnusedBody(req, res, maxBodyBytes);
         next(new AppException('NOT_FOUND'));
         return;
       }

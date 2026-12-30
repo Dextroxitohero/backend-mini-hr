@@ -7,16 +7,19 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { GatewayModule } from '../gateway.module';
 import { configureHttpApp } from '../http-app';
+import { CLOSE_GRACE_MS, DISCARD_TIMEOUT_MS } from './discard-body';
 
-const silentLogger: LoggerService = {
+const logError = jest.fn();
+const testLogger: LoggerService = {
   log: () => undefined,
-  error: () => undefined,
+  error: logError,
   warn: () => undefined,
 };
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const BODY_BYTES = 900 * 1024;
 const FIRST_PART_BYTES = 64 * 1024;
+const PROXY_TIMEOUT_MS = 300;
 
 interface Reply {
   status: number;
@@ -70,12 +73,29 @@ class RawClient {
         if (this.buffer.length >= total) {
           const body = this.buffer.slice(end + 4, total);
           this.buffer = this.buffer.slice(total);
-          return { status: Number(head.split(' ')[1]), body };
+          const connection = /^connection: (.*)$/im.exec(head)?.[1];
+          return { status: Number(head.split(' ')[1]), connection, body };
         }
       }
       if (this.closed) throw new Error('conexión cerrada sin respuesta');
       await new Promise<void>((resolve) => (this.wake = resolve));
     }
+  }
+
+  /** Bytes recibidos hasta que el servidor cierra la conexión. */
+  async untilClosed(): Promise<string> {
+    while (!this.closed) {
+      await new Promise<void>((resolve) => (this.wake = resolve));
+    }
+    return this.buffer;
+  }
+
+  pause(): void {
+    this.socket.pause();
+  }
+
+  resume(): void {
+    this.socket.resume();
   }
 
   close(): void {
@@ -122,8 +142,8 @@ function postWith(
   });
 }
 
-const post = (framing: string) =>
-  `POST /api/v1/cosas HTTP/1.1\r\nHost: app.test\r\nX-Request-Id: req-1\r\n${framing}\r\n\r\n`;
+const post = (framing: string, path = '/api/v1/cosas') =>
+  `POST ${path} HTTP/1.1\r\nHost: app.test\r\nX-Request-Id: req-1\r\n${framing}\r\n\r\n`;
 const GET_NEXT =
   'GET /api/v1/siguiente HTTP/1.1\r\nHost: app.test\r\nX-Request-Id: req-2\r\n\r\n';
 
@@ -138,13 +158,17 @@ const replyWithoutReading =
     });
   };
 
-describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', () => {
+describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)', () => {
   let app: NestExpressApplication | undefined;
   let upstream: Server;
   let client: RawClient;
   let port: number;
 
-  async function start(onPost: RequestListener): Promise<void> {
+  async function start(
+    onPost: RequestListener,
+    nodeEnv: 'test' | 'production' = 'test',
+  ): Promise<void> {
+    logError.mockClear();
     upstream = createServer((req, res) => {
       if (req.method === 'POST') {
         onPost(req, res);
@@ -157,10 +181,10 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
       upstream.listen(0, '127.0.0.1', resolve),
     );
     const config = {
-      NODE_ENV: 'test' as const,
+      NODE_ENV: nodeEnv,
       API_INTERNAL_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
       GATEWAY_READINESS_TIMEOUT_MS: 500,
-      GATEWAY_PROXY_TIMEOUT_MS: 300,
+      GATEWAY_PROXY_TIMEOUT_MS: PROXY_TIMEOUT_MS,
       GATEWAY_MAX_BODY_BYTES: MAX_BODY_BYTES,
       GATEWAY_TRUSTED_PROXY_HOPS: 0,
     };
@@ -171,7 +195,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
       logger: false,
       bodyParser: false,
     });
-    configureHttpApp(app, config, silentLogger);
+    configureHttpApp(app, config, testLogger);
     await app.listen(0, '127.0.0.1');
     const server = app.getHttpServer();
     port = (server.address() as AddressInfo).port;
@@ -227,7 +251,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
 
       client.write(Buffer.alloc(BODY_BYTES - FIRST_PART_BYTES, 'x'));
       client.write(GET_NEXT);
-      expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+      expect(await client.next()).toMatchObject({ status: 200, body: 'ok' });
     },
   );
 
@@ -259,11 +283,11 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
         await start(replyWithoutReading(status));
         client.write(post(`Content-Length: ${BODY_BYTES}`));
         client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
-        expect(await client.next()).toEqual({ status, body: 'no' });
+        expect(await client.next()).toMatchObject({ status, body: 'no' });
 
         client.write(Buffer.alloc(BODY_BYTES - FIRST_PART_BYTES, 'x'));
         client.write(GET_NEXT);
-        expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+        expect(await client.next()).toMatchObject({ status: 200, body: 'ok' });
       });
 
       it('cuerpo de golpe: la conexión sigue útil', async () => {
@@ -271,8 +295,8 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
         client.write(post(`Content-Length: ${BODY_BYTES}`));
         client.write(Buffer.alloc(BODY_BYTES, 'x'));
         client.write(GET_NEXT);
-        expect(await client.next()).toEqual({ status, body: 'no' });
-        expect(await client.next()).toEqual({ status: 200, body: 'ok' });
+        expect(await client.next()).toMatchObject({ status, body: 'no' });
+        expect(await client.next()).toMatchObject({ status: 200, body: 'ok' });
       });
     },
   );
@@ -344,4 +368,194 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09)', ()
       await expect(client.next()).rejects.toThrow('conexión cerrada');
     },
   );
+
+  // Al responder, los dos casos son iguales para el Gateway: por eso no anuncia
+  // el cierre solo en el segundo (ver `discardBody`).
+  it.each<[string, number, boolean]>([
+    ['cabe en el límite: la conexión sigue útil', BODY_BYTES, true],
+    ['supera el tope: la conexión se cierra', 3 * MAX_BODY_BYTES, false],
+  ])(
+    'límite conocido, 502 con un cuerpo chunked cuyo resto %s',
+    async (_label, size, reusable) => {
+      await start((req) => req.socket.destroy());
+      const chunk = `${FIRST_PART_BYTES.toString(16)}\r\n${'x'.repeat(FIRST_PART_BYTES)}\r\n`;
+      client.write(post('Transfer-Encoding: chunked'));
+      client.write(chunk);
+      const failed = await client.next();
+      expect(failed).toMatchObject({ status: 502, connection: 'keep-alive' });
+
+      client.write(chunk.repeat(size / FIRST_PART_BYTES - 1) + '0\r\n\r\n');
+      client.write(GET_NEXT);
+      if (reusable) {
+        expect(await client.next()).toMatchObject({ status: 200, body: 'ok' });
+      } else {
+        await expect(client.next()).rejects.toThrow('conexión cerrada');
+      }
+    },
+  );
+
+  describe('la API interna se estanca con la respuesta a medias', () => {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const LARGE_BYTES = 32 * 1024 * 1024;
+
+    /** Envía `sent` bytes de los `declared` y se detiene. */
+    const stallAfter =
+      (sent: number, declared: number, onClose = () => undefined) =>
+      (...[req, res]: Parameters<RequestListener>): void => {
+        req.socket.on('close', onClose);
+        req.resume();
+        res.writeHead(200, { 'content-length': declared });
+        res.write(Buffer.alloc(sent, 'p'));
+      };
+
+    it('corta al cliente, libera la conexión interna y lo registra', async () => {
+      let released: () => void = () => undefined;
+      const upstreamClosed = new Promise<undefined>((resolve) => {
+        released = () => resolve(undefined);
+      });
+      await start(
+        stallAfter(7, 1000, () => {
+          released();
+          return undefined;
+        }),
+      );
+      client.write(post('Content-Length: 2', '/api/v1/cosas?token=secreto'));
+      client.write('{}');
+
+      const received = await client.untilClosed();
+      expect(received).toMatch(/^HTTP\/1\.1 200 /);
+      expect(received.endsWith('\r\n\r\nppppppp')).toBe(true);
+      await upstreamClosed;
+      expect(logError.mock.calls).toEqual([
+        [
+          {
+            msg: 'upstream response stalled',
+            method: 'POST',
+            path: '/api/v1/cosas',
+            reason: 'timeout',
+          },
+          'ApiProxy',
+        ],
+      ]);
+    });
+
+    it('una respuesta lenta pero activa no se corta', async () => {
+      const parts = 8;
+      await start((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-length': parts });
+        let sent = 0;
+        const timer = setInterval(() => {
+          res.write('p');
+          if (++sent === parts) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, PROXY_TIMEOUT_MS / 4);
+      });
+      client.write(post('Content-Length: 0'));
+      expect(await client.next()).toMatchObject({
+        status: 200,
+        body: 'p'.repeat(parts),
+      });
+      expect(logError).not.toHaveBeenCalled();
+    });
+
+    it('un cliente que tarda en leer no cuenta como inactividad de la API', async () => {
+      await start((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-length': LARGE_BYTES });
+        res.end(Buffer.alloc(LARGE_BYTES, 'p'));
+      });
+      client.pause();
+      client.write(post('Content-Length: 0'));
+      await wait(PROXY_TIMEOUT_MS * 3);
+      expect(logError).not.toHaveBeenCalled();
+      client.resume();
+      expect((await client.next()).body).toHaveLength(LARGE_BYTES);
+    });
+
+    it('si el cliente se pone al día y la API sigue estancada, corta', async () => {
+      await start(stallAfter(LARGE_BYTES, LARGE_BYTES + 1));
+      client.pause();
+      client.write(post('Content-Length: 0'));
+      await wait(PROXY_TIMEOUT_MS * 3);
+      expect(logError).not.toHaveBeenCalled();
+      client.resume();
+      expect((await client.untilClosed()).length).toBeGreaterThan(LARGE_BYTES);
+      expect(logError).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('cuerpos que el Gateway no reenvía', () => {
+    const LOCAL: [string, number, 'test' | 'production'][] = [
+      ['/health', 404, 'test'],
+      ['/no-existe', 404, 'test'],
+      ['/api/v1/..%2fadmin', 400, 'test'],
+      ['/api/v1/openapi.json', 404, 'production'],
+    ];
+    const start502 = (nodeEnv: 'test' | 'production') =>
+      start((req) => req.socket.destroy(), nodeEnv);
+
+    it.each(LOCAL)(
+      'POST %s: un cuerpo dentro del límite deja la conexión útil',
+      async (path, status, nodeEnv) => {
+        await start502(nodeEnv);
+        client.write(post(`Content-Length: ${BODY_BYTES}`, path));
+        client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
+        expect((await client.next()).status).toBe(status);
+        client.write(Buffer.alloc(BODY_BYTES - FIRST_PART_BYTES, 'x'));
+        client.write(GET_NEXT);
+        expect(await client.next()).toMatchObject({ status: 200, body: 'ok' });
+      },
+    );
+
+    it.each(LOCAL)(
+      'POST %s: un Content-Length excesivo anuncia el cierre y cierra',
+      async (path, status, nodeEnv) => {
+        await start502(nodeEnv);
+        client.write(post(`Content-Length: ${8 * MAX_BODY_BYTES}`, path));
+        client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
+        expect(await client.next()).toMatchObject({
+          status,
+          connection: 'close',
+        });
+        expect(await client.untilClosed()).toBe('');
+      },
+    );
+
+    it.each(LOCAL)(
+      'POST %s: un cuerpo chunked que supera el tope cierra la conexión',
+      async (path, status, nodeEnv) => {
+        await start502(nodeEnv);
+        const size = 8 * MAX_BODY_BYTES;
+        client.write(post('Transfer-Encoding: chunked', path));
+        client.write(`${size.toString(16)}\r\n`);
+        client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
+        expect((await client.next()).status).toBe(status);
+        client.write(Buffer.alloc(size - FIRST_PART_BYTES, 'x'));
+        client.write('\r\n0\r\n\r\n');
+        client.write(GET_NEXT);
+        await expect(client.next()).rejects.toThrow('conexión cerrada');
+      },
+    );
+
+    it('un cliente que gotea no retiene la conexión más de ~5 s', async () => {
+      await start502('test');
+      const startedAt = Date.now();
+      client.write(post(`Content-Length: ${BODY_BYTES}`, '/no-existe'));
+      const drip = setInterval(() => client.write('x'), 100);
+      try {
+        expect((await client.next()).status).toBe(404);
+        await client.untilClosed();
+      } finally {
+        clearInterval(drip);
+      }
+      const elapsed = Date.now() - startedAt;
+      expect(elapsed).toBeGreaterThan(
+        DISCARD_TIMEOUT_MS - CLOSE_GRACE_MS - 100,
+      );
+      expect(elapsed).toBeLessThan(DISCARD_TIMEOUT_MS + 1_000);
+    }, 10_000);
+  });
 });

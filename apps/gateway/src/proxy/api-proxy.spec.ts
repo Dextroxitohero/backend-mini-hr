@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type {
   IncomingMessage,
   OutgoingHttpHeaders,
@@ -12,6 +13,8 @@ import { CLOSE_GRACE_MS, DISCARD_TIMEOUT_MS } from './discard-body';
 
 /** Doble de ClientRequest: recibe el cuerpo y expone timeout/eventos. */
 class FakeUpstream extends PassThrough {
+  /** Conexión interna; el proxy vigila su `timeout`. */
+  socket = Object.assign(new EventEmitter(), { setTimeout: jest.fn() });
   timeoutMs?: number;
   onTimeout?: () => void;
   received: Buffer[] = [];
@@ -223,6 +226,18 @@ describe('createApiProxy', () => {
     t.upstream.emit('error', new Error('reset'));
     expect(t.next).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalledWith(expect.any(AppException));
+  });
+
+  it('al terminar la petición interna deja de vigilar su socket, que vuelve al pool', async () => {
+    const t = setup();
+    t.run(fakeRequest('/api/v1/x'));
+    t.reply(200, {}, 'ok');
+    expect(t.upstream.socket.listenerCount('timeout')).toBe(1);
+    t.upstream.destroy();
+    await tick();
+    expect(t.upstream.socket.listenerCount('timeout')).toBe(0);
+    expect(t.res.listenerCount('drain')).toBe(0);
+    expect(t.logger.error).not.toHaveBeenCalled();
   });
 
   describe('tope de tiempo al descartar el cuerpo', () => {

@@ -6,7 +6,11 @@ import type { TransformCallback } from 'node:stream';
 import { AppException } from '@app/common';
 import type { LoggerService } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
-import { closeAfterResponse, discardBody } from './discard-body';
+import {
+  closeAfterResponse,
+  discardBody,
+  discardUnusedBody,
+} from './discard-body';
 import {
   buildClientResponseHeaders,
   buildUpstreamHeaders,
@@ -73,6 +77,10 @@ class BodyLimit extends Transform {
  * `discardBody`. Sin eso, la conexión keep-alive queda bloqueada y la siguiente
  * petición se cuelga. El 413 no descarta: responde `Connection: close` y cierra
  * con margen (`closeAfterResponse`).
+ *
+ * Si la API interna se queda inactiva `timeoutMs` con la respuesta a medias, ya
+ * no cabe un 502: se registra y se cortan las dos conexiones, para que el
+ * cliente vea una respuesta truncada en vez de esperar.
  */
 export function createApiProxy(options: ApiProxyOptions) {
   const base = new URL(options.target);
@@ -86,7 +94,7 @@ export function createApiProxy(options: ApiProxyOptions) {
       return;
     }
     if (resolved.kind === 'invalid') {
-      discardBody(req, res, options.maxBodyBytes);
+      discardUnusedBody(req, res, options.maxBodyBytes);
       next(new AppException('BAD_REQUEST'));
       return;
     }
@@ -118,6 +126,12 @@ export function createApiProxy(options: ApiProxyOptions) {
       discardBody(req, res, options.maxBodyBytes);
     };
 
+    const logFailure = (msg: string, reason: string): void =>
+      options.logger.error(
+        { msg, method: req.method, path: url.pathname, reason },
+        'ApiProxy',
+      );
+
     let settled = false;
     const fail = (error: AppException, cause?: Error): void => {
       if (settled) return;
@@ -129,17 +143,34 @@ export function createApiProxy(options: ApiProxyOptions) {
         return;
       }
       if (cause !== undefined && error.code === 'UPSTREAM_ERROR') {
-        options.logger.error(
-          {
-            msg: 'upstream request failed',
-            method: req.method,
-            path: url.pathname,
-            reason: cause.message,
-          },
-          'ApiProxy',
-        );
+        logFailure('upstream request failed', cause.message);
       }
       next(error);
+    };
+
+    // Vigila la inactividad (no la duración) con la respuesta ya empezada. Usa el
+    // socket porque `ClientRequest` solo avisa del primer timeout, y hay que
+    // seguir midiendo después de esperar a un cliente lento.
+    const watchStall = (): void => {
+      const { socket } = upstream;
+      if (!socket) return;
+      const onTimeout = (): void => {
+        // Es el cliente quien no lee: la API está en pausa por él.
+        if (res.writableNeedDrain) return;
+        logFailure('upstream response stalled', 'timeout');
+        upstream.destroy();
+        res.destroy();
+      };
+      const rearm = (): void => {
+        socket.setTimeout(options.timeoutMs);
+      };
+      socket.on('timeout', onTimeout);
+      res.on('drain', rearm);
+      // `close` llega antes de que el socket vuelva al pool.
+      upstream.once('close', () => {
+        socket.off('timeout', onTimeout);
+        res.off('drain', rearm);
+      });
     };
 
     const upstream = send(
@@ -161,6 +192,7 @@ export function createApiProxy(options: ApiProxyOptions) {
           buildClientResponseHeaders(upstreamRes.headers, requestId),
         );
         upstreamRes.pipe(res);
+        watchStall();
         upstreamRes.on('error', () => res.destroy());
         // La API ya respondió: lo que falte del cuerpo no le sirve. Si no lo
         // leyó, `pipe` esperaría un `drain` que no llega. Su conexión queda a

@@ -8,6 +8,7 @@ import {
 import type { GatewayConfig } from '@app/config';
 import { openApiGuard } from './openapi/openapi-guard';
 import { createApiProxy } from './proxy/api-proxy';
+import { unusedBodyDiscarder } from './proxy/discard-body';
 
 /**
  * Configuración HTTP del Gateway, compartida por `main.ts` y las pruebas. El
@@ -37,7 +38,7 @@ export function configureHttpApp(
   app.use(ignoreCacheConditionals);
   // /api/v1/openapi.json lo sirve la API interna vía el proxy; en producción
   // el Gateway lo corta antes de reenviarlo (BE-01-005, D-API-3).
-  app.use(openApiGuard(config.NODE_ENV));
+  app.use(openApiGuard(config.NODE_ENV, config.GATEWAY_MAX_BODY_BYTES));
   // /api/v1/* -> API interna (BE-01-003). El resto sigue a Nest.
   app.use(
     createApiProxy({
@@ -47,6 +48,9 @@ export function configureHttpApp(
       logger,
     }),
   );
+  // Solo llega lo que el proxy no reenvía: su cuerpo no se usa y se descarta
+  // con el mismo tope.
+  app.use(unusedBodyDiscarder(config.GATEWAY_MAX_BODY_BYTES));
   // Toda respuesta 4xx/5xx usa el envelope de error del contrato.
   app.useGlobalFilters(new HttpErrorFilter(logger));
 }

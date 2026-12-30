@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { NextFunction, Request, Response } from 'express';
 
 /**
  * Tiempo máximo que una conexión sigue abierta por un cuerpo que el Gateway ya
@@ -57,6 +58,13 @@ export function closeAfterResponse(
  * ocurra antes. Al superarlo se cierra la conexión (`closeAfterResponse`). Nada
  * se acumula en memoria.
  *
+ * Límite conocido: si el cuerpo es chunked y lo que falta supera el tope, la
+ * respuesta puede haber salido ya sin `Connection: close` y la siguiente petición
+ * del cliente falla. Al responder no se puede distinguir de un cuerpo chunked que
+ * sí cabe: si lo recibido ya superara el máximo, sería un 413. Anunciar siempre
+ * el cierre rompería el keep-alive de los que caben, y esperar al final del
+ * cuerpo retrasaría la respuesta hasta el tope de tiempo.
+ *
  * Llamar una sola vez por petición y sin otro consumidor de `req` conectado.
  */
 export function discardBody(
@@ -90,4 +98,31 @@ export function discardBody(
   socket.on('close', stop);
   req.on('data', onData);
   req.resume();
+}
+
+/**
+ * Para respuestas del propio Gateway que no usan el cuerpo. Si `Content-Length`
+ * ya dice que no cabe en `maxBytes`, no lo lee y anuncia el cierre; si no, lo
+ * descarta con tope. Sin cuerpo no hace nada.
+ */
+export function discardUnusedBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  maxBytes: number,
+): void {
+  const declared = Number(req.headers['content-length'] ?? 0);
+  if (req.headers['transfer-encoding'] === undefined && declared === 0) return;
+  if (declared > maxBytes) closeAfterResponse(req, res);
+  else discardBody(req, res, maxBytes);
+}
+
+/**
+ * Middleware para lo que el proxy no reenvía (health, ready y el 404 de Nest):
+ * ninguna de esas rutas lee el cuerpo. Una que lo necesite debe ir antes.
+ */
+export function unusedBodyDiscarder(maxBytes: number) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    discardUnusedBody(req, res, maxBytes);
+    next();
+  };
 }

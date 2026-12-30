@@ -4,7 +4,8 @@ import { isOpenApiExposed, openApiGuard } from './openapi-guard';
 
 function run(nodeEnv: string, originalUrl: string): unknown {
   const next = jest.fn<void, [unknown?]>();
-  openApiGuard(nodeEnv)({ originalUrl } as Request, {} as Response, next);
+  const req = { originalUrl, headers: {} } as Request;
+  openApiGuard(nodeEnv, 1024)(req, {} as Response, next);
   expect(next).toHaveBeenCalledTimes(1);
   return next.mock.calls[0]?.[0];
 }
