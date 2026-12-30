@@ -128,6 +128,42 @@ describe('redactSecrets', () => {
       String.raw`{\"access_token\":12345678,\"n\":1}`,
       String.raw`{\"access_token\":***,\"n\":1}`,
     ],
+    // BE-01-FIX-05 (LOW-1 de QA de BE-01-FIX-04).
+    [
+      'HTTP con contraseña de dígitos seguidos de ?',
+      'GET https://usuario-sint:1234?clave@api.example.test/x',
+      `GET https://${REDACTED}@api.example.test/x`,
+    ],
+    [
+      'HTTP con contraseña de dígitos seguidos de #',
+      'GET http://usuario-sint:12#cla=ve@api.example.test/x',
+      `GET http://${REDACTED}@api.example.test/x`,
+    ],
+    [
+      'HTTP con contraseña que parece un puerto y sigue con / y ?',
+      'GET https://usuario-sint:1234/cla?ve@api.example.test',
+      `GET https://${REDACTED}@api.example.test`,
+    ],
+    [
+      'HTTP con token sin : que contiene ?',
+      'GET https://tok?en-sint@api.example.test/x',
+      `GET https://${REDACTED}@api.example.test/x`,
+    ],
+    [
+      'HTTP con un correo como usuario y / ? en la contraseña',
+      'GET https://persona@example.test:cla/ve?sint@api.example.test/x',
+      `GET https://${REDACTED}@api.example.test/x`,
+    ],
+    [
+      'comilla sin cerrar que acaba en barra',
+      'token: "clave sintetica\\',
+      `token: "${REDACTED}"`,
+    ],
+    [
+      'URL con credenciales dentro de la query de otra',
+      'GET https://proxy.example.test/x?u=https://u-sint:clave@h.example.test',
+      `GET https://proxy.example.test/x?u=https://${REDACTED}@h.example.test`,
+    ],
   ])('%s', (_caso, input, expected) => {
     expect(redactSecrets(input)).toBe(expected);
   });
@@ -147,6 +183,10 @@ describe('redactSecrets', () => {
     'GET http://api.example.test:8080/x?email=persona@example.test → 500',
     'GET https://api.example.test/a:b?email=persona@example.test',
     'GET https://api.example.test/x#persona@example.test',
+    'GET http://api.example.test:8080 falló; avisar a persona@example.test',
+    'GET http://[::1]:8080/x?email=persona@example.test',
+    'token caducado; la api-key no existe',
+    'eyJcorto.ab.cd no es un JWT',
     String.raw`{\"user\":\"u-sint\",\"note\":\"sin credenciales\"}`,
   ])('no toca URLs con puerto ni JSON escapado inocuo: %s', (msg) => {
     expect(redactSecrets(msg)).toBe(msg);
@@ -158,6 +198,52 @@ describe('redactSecrets', () => {
         'redis://redis.example.test:6379 avisar a persona@example.test',
       ),
     ).toBe('redis://redis.example.test:6379 avisar a persona@example.test');
+  });
+});
+
+describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
+  const LENGTH = 4_096;
+  const MAX_MS = 50;
+  const fill = (unit: string) =>
+    unit.repeat(Math.ceil(LENGTH / unit.length)).slice(0, LENGTH);
+
+  // Antes: `token` repetido, unos 10 s.
+  it.each([
+    'token',
+    'password',
+    'api_key',
+    'token.',
+    'token-',
+    'a',
+    'a.',
+    'a://',
+    'http://a/?',
+    'http://u:1/',
+    'token\\',
+    'token" ',
+    'token:"\\',
+    'token   =   &',
+    'token:\\"x',
+    'basic ',
+    'eyJaaaa',
+    'eyJaaaa-',
+    'eyJaaaa.',
+    '\\',
+    ' ',
+  ])('4096 caracteres de %j en menos de 50 ms', (unit) => {
+    // Con y sin final que obligue a llegar hasta él.
+    for (const message of [fill(unit), `${fill(unit).slice(0, -4)}=x@h`]) {
+      const error = new Error(message);
+      const start = performance.now();
+      sanitizeError(error);
+      expect(performance.now() - start).toBeLessThan(MAX_MS);
+    }
+  });
+
+  it('la clave repetida sin separadores se sigue reconociendo', () => {
+    expect(redactSecrets(`${'token'.repeat(800)}=${SECRET}`)).toBe(
+      `${'token'.repeat(800)}=${REDACTED}`,
+    );
   });
 });
 
