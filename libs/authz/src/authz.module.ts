@@ -1,19 +1,24 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { ModulesContainer } from '@nestjs/core';
+import { AccessPolicy } from './access-policy';
 import {
   AUTHORIZATION_CONTEXT_PROVIDER,
-  NoSessionAuthorizationContextProvider,
+  AuthorizationIdentityProvider,
+  NoSessionAuthorizationIdentityProvider,
 } from './authorization-context';
 import type { PermissionDefinition } from './permission';
 import {
   PermissionCatalog,
   createPermissionCatalog,
 } from './permission-catalog';
+import { PermissionEvaluator } from './permission-evaluator';
+import { RoleBasedAuthorizationContextProvider } from './role-based-context.provider';
 import {
-  ContextPermissionEvaluator,
-  PermissionEvaluator,
-} from './permission-evaluator';
+  RoleAssignmentReadRepository,
+  RoleReadRepository,
+  UnavailableRoleRepository,
+} from './role-read.repositories';
 import { RouteAccessValidator } from './route-access.validator';
 
 export interface AuthzModuleOptions {
@@ -65,14 +70,26 @@ export class AuthzModule {
         },
         {
           provide: AUTHORIZATION_CONTEXT_PROVIDER,
-          useClass: NoSessionAuthorizationContextProvider,
+          useClass: RoleBasedAuthorizationContextProvider,
         },
-        // BE-05-004 sustituye aquí la evaluación por el resolutor.
-        { provide: PermissionEvaluator, useClass: ContextPermissionEvaluator },
+        // Sin sesión hasta ADR-004: 401.
+        {
+          provide: AuthorizationIdentityProvider,
+          useClass: NoSessionAuthorizationIdentityProvider,
+        },
+        // Sin persistencia hasta ADR-005: 503.
+        { provide: RoleReadRepository, useClass: UnavailableRoleRepository },
+        {
+          provide: RoleAssignmentReadRepository,
+          useClass: UnavailableRoleRepository,
+        },
+        AccessPolicy,
+        { provide: PermissionEvaluator, useExisting: AccessPolicy },
         RouteAccessValidator,
       ],
       exports: [
         PermissionCatalog,
+        AccessPolicy,
         AUTHORIZATION_CONTEXT_PROVIDER,
         PermissionEvaluator,
       ],

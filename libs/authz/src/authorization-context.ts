@@ -35,11 +35,36 @@ export interface AuthorizationContextProvider {
 }
 
 /**
+ * Identidad verificada de la sesión en el ámbito activo. No lleva permisos: se
+ * calculan con los roles de la membresía.
+ *
+ * `companyIds` vacío da alcance a todo el tenant. Para una membresía
+ * restringida a empresas que no tiene ninguna, el adaptador no debe devolverla.
+ */
+export type AuthorizationIdentity = {
+  readonly userId: string;
+  readonly membershipId: string;
+  readonly companyIds: readonly string[];
+} & (
+  | { readonly scope: 'platform'; readonly tenantId: null }
+  | { readonly scope: 'tenant' | 'self'; readonly tenantId: string }
+);
+
+/**
+ * Puerto que obtiene la identidad de una petición; `null` si no hay sesión
+ * válida (401). Se aplica la misma regla: solo desde una sesión verificada en
+ * el servidor, nunca de lo que declare el cliente.
+ */
+export abstract class AuthorizationIdentityProvider {
+  abstract getIdentity(request: unknown): Promise<AuthorizationIdentity | null>;
+}
+
+/**
  * Adaptador de runtime mientras no haya autenticación (ADR-004): no hay sesión
  * y no lee la petición, así que toda ruta protegida responde 401.
  */
-export class NoSessionAuthorizationContextProvider implements AuthorizationContextProvider {
-  getContext(): Promise<null> {
+export class NoSessionAuthorizationIdentityProvider extends AuthorizationIdentityProvider {
+  getIdentity(): Promise<null> {
     return Promise.resolve(null);
   }
 }

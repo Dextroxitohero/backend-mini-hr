@@ -31,7 +31,7 @@ export function permissionScopesIn(
   return PERMISSION_SCOPES_BY_CONTEXT.get(scope) ?? [];
 }
 
-const isId = (value: unknown): value is string =>
+export const isId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
 /**
@@ -39,7 +39,7 @@ const isId = (value: unknown): value is string =>
  * huecos cuentan como `undefined` y no se usa ningún método ni iterador propio
  * del array recibido.
  */
-function copyStringList(value: unknown): string[] | undefined {
+export function copyStringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const { length } = value;
   const copy = Array.from({ length }, (_, i): unknown => value[i]);

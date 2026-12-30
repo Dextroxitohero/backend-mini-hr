@@ -12,6 +12,10 @@ export interface TenantOwned {
  * no existe o si es de otro tenant. La respuesta es la misma en ambos casos,
  * para no revelar que existe (contracts/API.md §5). Un contexto de plataforma
  * solo alcanza recursos de plataforma, y uno de tenant, solo los suyos.
+ *
+ * **Solo comprueba el tenant**, no la empresa ni el dueño: un contexto `self`
+ * pasa con un recurso de otro usuario del mismo tenant. De eso se encarga
+ * `AccessPolicy.can`, que se llama después.
  */
 export function assertSameTenant<T extends TenantOwned>(
   context: AuthorizationContext,

@@ -22,30 +22,62 @@ Cada contexto solo puede usar permisos de sus ámbitos, aunque declare otros:
 
 Sin sesión, el guard responde `401`; sin permiso o con un contexto fuera de tipo, `403`. Ambas respuestas llevan `Cache-Control: no-store`.
 
-El contexto sale de `AUTHORIZATION_CONTEXT_PROVIDER`, nunca de datos que declare el cliente. El controller lo recibe con `@CurrentAuthorization()` y no debe pedirlo de nuevo.
+El contexto sale de `AUTHORIZATION_CONTEXT_PROVIDER` (ver «Permisos efectivos»), nunca de datos que declare el cliente. El controller lo recibe con `@CurrentAuthorization()` y no debe pedirlo de nuevo.
 
 ### Qué garantiza el test de rutas
 
-Una ruta montada en el adaptador HTTP o con `app.use` no pasa por los guards. `apps/api/src/api.module.spec.ts` arranca `ApiModule` con `configureHttpApp`, recorre el router de Express y falla si:
+Una ruta montada en el adaptador HTTP o con `app.use` no pasa por los guards. `apps/api/src/api.module.spec.ts` arranca `ApiModule` con `configureHttpApp` en cada valor de `NODE_ENV` que admite la configuración, recorre el router de Express y falla si:
 
-- una ruta no lleva decorador, salvo `GET /api/v1/openapi.json`, la única montada en el adaptador;
+- una ruta no lleva decorador, salvo `GET /api/v1/openapi.json`, la única montada en el adaptador, que en `production` no debe existir;
 - hay una ruta `@Public` distinta de `/health` y `/ready`;
 - las capas sin ruta (`app.use`, middleware de Nest) no son exactamente las de la lista cerrada del test, en ese orden y montadas en `/`. Añadir una capa exige añadirla a la lista y justificarla.
 
-No cubre lo que se monte fuera de `ApiModule` y `configureHttpApp` (por ejemplo, en `main.ts` o en el servidor HTTP de Node), ni lo que haga por dentro una capa de la lista.
+No cubre lo que se monte fuera de `ApiModule` y `configureHttpApp` (por ejemplo, en `main.ts` o en el servidor HTTP de Node), ni lo que haga por dentro una capa de la lista. Tampoco detecta una capa que copie literalmente el código de una de la lista: varias se reconocen por su código fuente, no por identidad.
 
-## Recursos de otro tenant
+## Permisos efectivos
+
+En runtime, el contexto de cada petición se calcula en el servidor:
+
+1. `AuthorizationIdentityProvider` da la identidad de la sesión: usuario, membresía, ámbito, tenant y empresas. No lleva permisos.
+2. `RoleAssignmentReadRepository` y `RoleReadRepository` leen los roles de esa membresía. Todos sus métodos exigen el `tenantId`; `null` lee solo los datos de plataforma.
+3. `resolveEffectivePermissions` une los permisos de los roles activos del mismo ámbito y tenant. Descarta las claves que no están en el catálogo o que no valen en el contexto.
+
+Los adaptadores que registra hoy `AuthzModule.forRoot` no conceden nada:
+
+| Puerto                                                | Adaptador actual                         | Efecto en una ruta protegida                                   |
+| ----------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------------- |
+| `AuthorizationIdentityProvider`                       | `NoSessionAuthorizationIdentityProvider` | `401`, hasta que haya auth (ADR-004)                           |
+| `RoleReadRepository` y `RoleAssignmentReadRepository` | `UnavailableRoleRepository`              | `503` si hubiera sesión, hasta que haya persistencia (ADR-005) |
+
+Los adaptadores reales los sustituyen en `AuthzModule.forRoot`. Los que guardan datos en memoria solo existen dentro de los `*.spec.ts`.
+
+En una identidad, `companyIds` vacío significa **todo el tenant**. Si una membresía está restringida a empresas y se queda sin ninguna, el adaptador debe denegar, nunca devolver la lista vacía.
+
+## Comprobar un recurso
 
 El guard no conoce el recurso, así que lo comprueba el caso de uso después de cargarlo:
 
 ```ts
-const role = await this.roles.findById(roleId);
-assertSameTenant(context, role); // 404 si no existe o es de otro tenant
+const document = await this.documents.findById(context.tenantId, documentId);
+assertSameTenant(context, document); // 404 si no existe o es de otro tenant
+if (!this.policy.can(context, 'documents:read', document)) {
+  throw new AppException('FORBIDDEN'); // otra empresa u otro dueño
+}
 ```
 
-## Sustituir la evaluación (BE-05-004)
+- El repositorio exige el tenant al buscar; `assertSameTenant` es la segunda barrera.
+- `assertSameTenant` **solo comprueba el tenant**. La empresa y el dueño los comprueba `AccessPolicy.can`.
+- `can` también deniega un recurso de otro tenant, pero solo devuelve `false`. Por eso `assertSameTenant` va antes: otro tenant responde `404`, no `403`, para no revelar que el recurso existe.
 
-El guard pregunta a `PermissionEvaluator`. Hoy `ContextPermissionEvaluator` usa la función pura `hasPermissions` con los permisos que trae el contexto. El resolutor de permiso efectivo debe extender `PermissionEvaluator` y sustituir ese proveedor en `AuthzModule.forRoot`; el guard y los decorators no cambian.
+`can(context, permission, resource)` exige el permiso y además:
+
+| Comprobación | Regla                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| Tenant       | `resource.tenantId` es el del contexto                                                                              |
+| Empresa      | Si `context.companyIds` no está vacío, incluye `resource.companyId`. Un recurso sin empresa se deniega              |
+| Dueño        | Con un permiso de ámbito `self`, `resource.ownerUserId` es `context.userId`, aunque el contexto activo sea `tenant` |
+
+Sin el tercer argumento solo comprueba el permiso, igual que el guard. Con `undefined` o `null` como recurso, deniega.
 
 ## Registrar los permisos de un módulo
 

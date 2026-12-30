@@ -4,6 +4,9 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { getRouteAccess } from '@app/authz';
 import { ignoreCacheConditionals, requestContextMiddleware } from '@app/common';
+import { NODE_ENVS } from '@app/config';
+import type { NodeEnv } from '@app/config';
+import express from 'express';
 import { ApiModule } from './api.module';
 import { HealthController } from './health/health.controller';
 import { configureHttpApp } from './http-app';
@@ -16,8 +19,12 @@ const silentLogger: LoggerService = {
   warn: () => undefined,
 };
 
-/** Rutas montadas en el adaptador HTTP, fuera de los guards de Nest. */
-const ROUTES_OUTSIDE_NEST = [`GET ${OPENAPI_JSON_PATH}`];
+/**
+ * Rutas montadas en el adaptador HTTP, fuera de los guards de Nest. En
+ * producción no hay ninguna (D-API-3).
+ */
+const routesOutsideNest = (nodeEnv: NodeEnv): string[] =>
+  nodeEnv === 'production' ? [] : [`GET ${OPENAPI_JSON_PATH}`];
 
 type Handler = (...args: never[]) => unknown;
 
@@ -26,8 +33,8 @@ type Handler = (...args: never[]) => unknown;
  * de los guards, así que la lista es cerrada: una capa nueva se añade aquí con su
  * motivo, y solo si no sirve ningún endpoint. El versionado no monta ninguna.
  *
- * Las capas anónimas se reconocen por su código fuente. Los parsers también: Nest
- * no monta el suyo si ya hay una capa con ese nombre.
+ * Las capas anónimas se reconocen por su código fuente. Los parsers también, y
+ * completo: Nest no monta el suyo si ya hay una capa con ese nombre.
  */
 const LAYERS_WITHOUT_ROUTE: readonly (readonly [
   name: string,
@@ -44,16 +51,15 @@ const LAYERS_WITHOUT_ROUTE: readonly (readonly [
   // Quita las cabeceras condicionales: sin 304 (contracts/API.md §5.1).
   ['ignoreCacheConditionals', (handle) => handle === ignoreCacheConditionals],
   // Parsers de cuerpo que Nest monta por defecto; solo rellenan `req.body`.
-  ['jsonParser', (handle) => isBodyParser(handle, 'jsonParser')],
-  ['urlencodedParser', (handle) => isBodyParser(handle, 'urlencodedParser')],
+  ['jsonParser', (handle) => String(handle) === String(express.json())],
+  [
+    'urlencodedParser',
+    (handle) => String(handle) === String(express.urlencoded()),
+  ],
   // Final de Nest: 404 de lo que no casa con ninguna ruta, y filtro de errores.
   ['404 de Nest', (handle) => isNestCallback(handle, 3)],
   ['errores de Nest', (handle) => isNestCallback(handle, 4)],
 ];
-
-const isBodyParser = (handle: Handler, name: string) =>
-  handle.name === name &&
-  String(handle).includes('read(req, res, next, parse, debug, readOptions)');
 
 const isNestCallback = (handle: Handler, args: number) =>
   handle.length === args && String(handle).includes('await targetCallback(');
@@ -114,7 +120,7 @@ const layersWithoutRoute = (layers: Layer[]): string[] =>
 
 interface AppOptions {
   readonly controllers?: Type[];
-  readonly nodeEnv?: 'test' | 'production';
+  readonly nodeEnv?: NodeEnv;
   /** Capas temporales, montadas después de `configureHttpApp`. */
   readonly mount?: (app: NestExpressApplication) => void;
 }
@@ -124,10 +130,16 @@ async function registeredLayers({
   nodeEnv = 'test',
   mount,
 }: AppOptions = {}): Promise<Layer[]> {
-  const app = (
-    await compile(controllers)
-  ).createNestApplication<NestExpressApplication>({ logger: false });
+  // También en el entorno del proceso, por si algún módulo lo lee de ahí.
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: nodeEnv,
+  });
+  let app: NestExpressApplication | undefined;
   try {
+    app = (
+      await compile(controllers)
+    ).createNestApplication<NestExpressApplication>({ logger: false });
     configureHttpApp(app, { NODE_ENV: nodeEnv }, silentLogger);
     mount?.(app);
     await app.init();
@@ -136,19 +148,16 @@ async function registeredLayers({
     };
     return [...router.stack];
   } finally {
-    await app.close();
+    await app?.close();
+    env.restore();
   }
 }
 
-const registeredRoutes = async (controllers?: Type[]) =>
-  routesOf(await registeredLayers({ controllers }));
+const registeredRoutes = async (options?: AppOptions) =>
+  routesOf(await registeredLayers(options));
 
 const undeclared = (routes: Route[]) =>
-  routes
-    .filter(
-      ([route, access]) => !access && !ROUTES_OUTSIDE_NEST.includes(route),
-    )
-    .map(([route]) => route);
+  routes.filter(([, access]) => !access).map(([route]) => route);
 
 describe('ApiModule', () => {
   it('compila el módulo raíz con health/ready y rbac, y cierra limpio', async () => {
@@ -163,33 +172,32 @@ describe('ApiModule', () => {
   });
 
   describe('acceso declarado por ruta (BE-05-003)', () => {
-    it('todas las rutas llevan @RequirePermissions o @Public', async () => {
-      const routes = await registeredRoutes();
-      expect(undeclared(routes)).toEqual([]);
-      expect(routes).toContainEqual(['GET /api/v1/permissions', 'permissions']);
-      // Una excepción que ya no exista debe salir de la lista.
-      expect(routes.map(([route]) => route)).toEqual(
-        expect.arrayContaining(ROUTES_OUTSIDE_NEST),
-      );
-    });
-
-    it('solo /health y /ready son públicas', async () => {
-      const routes = await registeredRoutes();
-      expect(
-        routes.filter(([, access]) => access === 'public').map(([r]) => r),
-      ).toEqual(['GET /health', 'GET /ready']);
-    });
-
     const KNOWN_LAYERS = LAYERS_WITHOUT_ROUTE.map(([name]) => name);
 
-    it.each(['test', 'production'] as const)(
-      'las capas sin ruta son las de la lista cerrada (%s)',
-      async (nodeEnv) => {
+    describe.each(NODE_ENVS)('con NODE_ENV=%s', (nodeEnv) => {
+      it('todas las rutas llevan @RequirePermissions o @Public', async () => {
+        const routes = await registeredRoutes({ nodeEnv });
+        // Igualdad exacta: una excepción que ya no exista debe salir de la lista.
+        expect(undeclared(routes)).toEqual(routesOutsideNest(nodeEnv));
+        expect(routes).toContainEqual([
+          'GET /api/v1/permissions',
+          'permissions',
+        ]);
+      });
+
+      it('solo /health y /ready son públicas', async () => {
+        const routes = await registeredRoutes({ nodeEnv });
+        expect(
+          routes.filter(([, access]) => access === 'public').map(([r]) => r),
+        ).toEqual(['GET /health', 'GET /ready']);
+      });
+
+      it('las capas sin ruta son las de la lista cerrada', async () => {
         expect(layersWithoutRoute(await registeredLayers({ nodeEnv }))).toEqual(
           KNOWN_LAYERS,
         );
-      },
-    );
+      });
+    });
 
     const respond = (_req: unknown, res: { end: () => void }) => res.end();
     it.each<[string, (app: NestExpressApplication) => void, string]>([
@@ -217,6 +225,17 @@ describe('ApiModule', () => {
         'desconocida: jsonParser en /',
       ],
       [
+        'un parser suplantado que contiene parte del código del original',
+        (app) =>
+          app.use(function jsonParser(
+            _req: unknown,
+            res: { end: (body: string) => void },
+          ) {
+            res.end('read(req, res, next, parse, debug, readOptions)');
+          }),
+        'desconocida: jsonParser en /',
+      ],
+      [
         'una capa conocida repetida',
         (app) => app.use(ignoreCacheConditionals),
         'ignoreCacheConditionals',
@@ -236,9 +255,11 @@ describe('ApiModule', () => {
           return { items: [] };
         }
       }
-      expect(undeclared(await registeredRoutes([ForgottenController]))).toEqual(
-        ['GET /api/v1/forgotten'],
-      );
+      expect(
+        undeclared(
+          await registeredRoutes({ controllers: [ForgottenController] }),
+        ),
+      ).toEqual([...routesOutsideNest('test'), 'GET /api/v1/forgotten']);
 
       const app = (
         await compile([ForgottenController])
