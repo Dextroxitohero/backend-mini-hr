@@ -6,8 +6,9 @@ export const REDACTED = '***';
 
 /**
  * Tope de lo que se examina antes de redactar: acota el coste del recorrido
- * ante mensajes enormes. El corte descarta el último token (`boundInput`). El
- * resultado final se trunca a `MAX_FAILED_REASON_LENGTH`, muy por debajo.
+ * ante mensajes enormes. Lo que el corte deja a medias lo quita
+ * `dropLastToken`. El resultado final se trunca a `MAX_FAILED_REASON_LENGTH`,
+ * muy por debajo.
  */
 const MAX_SCANNED_LENGTH = 4_096;
 
@@ -198,33 +199,31 @@ export function redactSecrets(text: string): string {
 }
 
 /**
- * Primeros `MAX_SCANNED_LENGTH` caracteres sin el último token, que puede estar
- * partido (BE-01-FIX-06): `redis://u:clave` sin su `@`, un JWT sin firma o
- * `Bearer abc` no se reconocen como credenciales. Se descarta siempre, aunque
- * el corte caiga justo al final del token.
+ * Quita el último token de un texto cortado y YA redactado (BE-01-FIX-06):
+ * puede ser una credencial partida que ninguna regla reconoce (`redis://u:clave`
+ * sin su `@`, un JWT sin firma, `Bearer abc`). Se quita siempre, aunque el corte
+ * caiga justo al final del token.
  *
- * Basta con el último: las reglas que necesitan ver el final de una credencial
- * (URL, JWT) no salen de su token, y un valor entre comillas sin cerrar se
- * redacta hasta el final. Se recorre hacia atrás: `/[^\s"'<>]*$/` sería
- * cuadrática.
+ * Va después de redactar porque el valor de una clave sensible puede abarcar
+ * varios tokens (`redis://u:clave?token=Bearer abc&x@h`): al redactarlo se unen,
+ * y la `@` del último sirve para ocultar la clave del primero. Los espacios
+ * finales se quitan antes por lo mismo: el corte puede caer tras `Bearer `.
+ *
+ * Se recorre hacia atrás: `/[^\s"'<>]*$/` sería cuadrática.
  */
-function boundInput(text: string): string {
-  if (text.length <= MAX_SCANNED_LENGTH) return text;
-  let end = MAX_SCANNED_LENGTH;
+function dropLastToken(text: string): string {
+  let end = text.trimEnd().length;
   while (end > 0 && !TOKEN_BOUNDARY.test(text[end - 1])) end -= 1;
   return text.slice(0, end);
 }
 
-/** Trunca un texto ya redactado sin partir un `***`. */
+/** Trunca un texto ya redactado sin partir un `***`, aunque haya varios seguidos. */
 function truncateRedacted(text: string): string {
-  let end = MAX_FAILED_REASON_LENGTH;
-  for (let back = REDACTED.length - 1; back > 0; back -= 1) {
-    if (text.startsWith(REDACTED, MAX_FAILED_REASON_LENGTH - back)) {
-      end = MAX_FAILED_REASON_LENGTH - back;
-      break;
-    }
-  }
-  return text.slice(0, end);
+  const end = MAX_FAILED_REASON_LENGTH;
+  if (text[end] !== '*') return text.slice(0, end);
+  let run = end;
+  while (run > 0 && text[run - 1] === '*') run -= 1;
+  return text.slice(0, end - ((end - run) % REDACTED.length));
 }
 
 export interface SanitizedError {
@@ -234,22 +233,23 @@ export interface SanitizedError {
 }
 
 /**
- * Error apto para logs y DLQ: acota la entrada sin dejar credenciales partidas,
- * redacta y después trunca. `…` indica que falta texto. Nunca incluye el stack
- * (revela rutas y datos).
+ * Error apto para logs y DLQ: acota la entrada, redacta, quita la credencial
+ * que el corte pudo partir y después trunca. `…` indica que falta texto. Nunca
+ * incluye el stack (revela rutas y datos).
  */
 export function sanitizeError(error: unknown): SanitizedError {
   const err = error instanceof Error ? error : new Error(String(error));
   const rawMessage = typeof err.message === 'string' ? err.message : '';
-  const message = redactSecrets(boundInput(rawMessage));
+  const cut = rawMessage.length > MAX_SCANNED_LENGTH;
+  const redacted = redactSecrets(rawMessage.slice(0, MAX_SCANNED_LENGTH));
+  const message = cut ? dropLastToken(redacted) : redacted;
   return {
     errorName:
       typeof err.name === 'string' && ERROR_NAME.test(err.name)
         ? err.name
         : 'Error',
     failedReason:
-      message.length > MAX_FAILED_REASON_LENGTH ||
-      rawMessage.length > MAX_SCANNED_LENGTH
+      cut || message.length > MAX_FAILED_REASON_LENGTH
         ? `${truncateRedacted(message)}…`
         : message,
   };

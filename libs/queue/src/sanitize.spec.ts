@@ -387,6 +387,27 @@ describe('sanitizeError', () => {
       }
     });
 
+    // Ronda 2 (QA): el valor de la clave sensible abarca dos tokens y la `@`
+    // que oculta la contraseña está en el segundo.
+    it.each([
+      ['Bearer con espacio', 'redis://u:CLAVE?token=Bearer abc&x@h'],
+      ['valor con <', 'https://u:CLAVE?token=a<b;c@h'],
+    ])('valor de varios tokens dentro de una URL: %s', (_caso, url) => {
+      // `visible === url.length` es el ejemplo de QA; los demás parten la URL.
+      for (let visible = 1; visible <= url.length; visible += 1) {
+        expect(reasonOf(`${pad(SCANNED - visible)}${url} y sigue`)).toBe(
+          `password="${REDACTED}" …`,
+        );
+      }
+    });
+
+    it('sin separadores solo queda «…», con el nombre del error', () => {
+      expect(sanitizeError(new TypeError('a'.repeat(100_000)))).toEqual({
+        errorName: 'TypeError',
+        failedReason: '…',
+      });
+    });
+
     it('con 4096 caracteres exactos no se descarta nada (caso negativo)', () => {
       const tail = 'final-completo';
       const message = `${pad(SCANNED - tail.length)}${tail}`;
@@ -407,6 +428,22 @@ describe('sanitizeError', () => {
       );
       expect(failedReason).toBe(
         inside === 3 ? `${prefix}${REDACTED}…` : `${prefix}…`,
+      );
+    },
+  );
+
+  it.each([0, 1, 2, 3, 4, 5, 6])(
+    'ni parte dos *** seguidos (%i caracteres dentro)',
+    (inside) => {
+      // `Bearer token=abcdef` se redacta como `Bearer ******`.
+      const scheme = ' Bearer ';
+      const start = MAX_FAILED_REASON_LENGTH - inside;
+      const prefix = `${'x'.repeat(start - scheme.length)}${scheme}`;
+      const { failedReason } = sanitizeError(
+        new Error(`${prefix}token=abcdef fin`),
+      );
+      expect(failedReason).toBe(
+        `${prefix}${REDACTED.repeat(Math.floor(inside / 3))}…`,
       );
     },
   );
