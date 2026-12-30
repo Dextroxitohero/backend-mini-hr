@@ -65,6 +65,12 @@ class BodyLimit extends Transform {
  * - cuerpo mayor a `maxBodyBytes` → 413 PAYLOAD_TOO_LARGE;
  * - API interna caída, error de red o inactividad > `timeoutMs` → 502 UPSTREAM_ERROR;
  * - `304` de la API interna (no hay condicionales que lo justifiquen) → 502 UPSTREAM_ERROR.
+ *
+ * Si la API interna deja de leer antes de que el cliente termine de subir el
+ * cuerpo, el resto se lee y se descarta: sin eso, la conexión keep-alive queda
+ * bloqueada y la siguiente petición se cuelga. Se prefiere a `Connection: close`
+ * porque cerrar con datos sin leer provoca un RST que puede hacer perder el 502.
+ * Nada se acumula en memoria y el `requestTimeout` de Node acota la duración.
  */
 export function createApiProxy(options: ApiProxyOptions) {
   const base = new URL(options.target);
@@ -98,11 +104,18 @@ export function createApiProxy(options: ApiProxyOptions) {
       host: req.headers.host,
     });
 
+    const limit = new BodyLimit(options.maxBodyBytes);
+    const drain = (): void => {
+      req.unpipe(limit);
+      req.resume();
+    };
+
     let settled = false;
     const fail = (error: AppException, cause?: Error): void => {
       if (settled) return;
       settled = true;
       upstream.destroy();
+      drain();
       if (res.headersSent) {
         res.destroy();
         return;
@@ -150,15 +163,16 @@ export function createApiProxy(options: ApiProxyOptions) {
     upstream.on('error', (error) =>
       fail(new AppException('UPSTREAM_ERROR'), error),
     );
+    // También si respondió antes de leer todo el cuerpo y cerró la conexión:
+    // `fail` ya no actúa. Tras una petición completa no tiene efecto.
+    upstream.on('close', drain);
     // Si el cliente se va antes de terminar, no dejar la petición interna viva.
     res.on('close', () => {
       if (!res.writableFinished) upstream.destroy();
     });
 
-    const limit = new BodyLimit(options.maxBodyBytes);
     limit.on('error', (error) => {
-      req.unpipe(limit);
-      req.resume();
+      drain();
       if (error instanceof BodyTooLargeError) {
         fail(new AppException('PAYLOAD_TOO_LARGE'));
       } else {
