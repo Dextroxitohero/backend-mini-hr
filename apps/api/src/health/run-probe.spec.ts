@@ -4,6 +4,8 @@ import { runProbe } from './run-probe';
 const probe = (check: DependencyProbe['check']): DependencyProbe => ({ check });
 
 describe('runProbe', () => {
+  afterEach(() => jest.useRealTimers());
+
   it('up si la sonda resuelve a tiempo', async () => {
     const onFailure = jest.fn();
     await expect(
@@ -47,8 +49,8 @@ describe('runProbe', () => {
   it('timeout: down y aborta la señal para que la sonda cierre su conexión', async () => {
     const onFailure = jest.fn();
     let signal: AbortSignal | undefined;
-    const started = Date.now();
-    const state = await runProbe(
+    jest.useFakeTimers();
+    const result = runProbe(
       probe((s) => {
         signal = s;
         return new Promise<void>(() => undefined);
@@ -56,10 +58,13 @@ describe('runProbe', () => {
       50,
       onFailure,
     );
-    expect(state).toBe('down');
+    await jest.advanceTimersByTimeAsync(49);
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(signal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBe('down');
     expect(onFailure).toHaveBeenCalledWith('timeout');
     expect(signal?.aborted).toBe(true);
-    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('un rechazo tardío tras el timeout no queda sin manejar', async () => {

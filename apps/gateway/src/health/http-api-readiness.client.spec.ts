@@ -29,6 +29,8 @@ function setup(
 }
 
 describe('HttpApiReadinessClient', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   it('API lista → api/database/redis up; reenvía X-Request-Id a GET /ready sin /api/v1', async () => {
     const { client, fetchFn } = setup(() =>
       Promise.resolve(
@@ -95,9 +97,9 @@ describe('HttpApiReadinessClient', () => {
           );
         }),
     );
-    const started = Date.now();
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
     await expect(client.check(REQUEST_ID)).resolves.toEqual(ALL_DOWN);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(timeout.mock.calls).toEqual([[50]]);
     expect(JSON.stringify(logger.warn.mock.calls)).toContain('timeout');
   });
 
@@ -152,14 +154,17 @@ describe('HttpApiReadinessClient', () => {
 
     it('API que acepta la conexión pero no responde → down dentro del timeout', async () => {
       const port = await listen(() => undefined);
+      const logger = { log: jest.fn(), error: jest.fn(), warn: jest.fn() };
       const client = new HttpApiReadinessClient({
         apiInternalUrl: `http://127.0.0.1:${port}`,
         timeoutMs: 100,
-        logger: { log: jest.fn(), error: jest.fn(), warn: jest.fn() },
+        logger,
       });
-      const started = Date.now();
+      const timeout = jest.spyOn(AbortSignal, 'timeout');
       await expect(client.check(REQUEST_ID)).resolves.toEqual(ALL_DOWN);
-      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(timeout.mock.calls).toEqual([[100]]);
+      // Lo que corta es ese plazo, no otro fallo.
+      expect(JSON.stringify(logger.warn.mock.calls)).toContain('timeout');
     });
 
     it('API sin proceso escuchando → down', async () => {

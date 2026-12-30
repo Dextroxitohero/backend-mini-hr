@@ -566,7 +566,14 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       await start502('test');
       const startedAt = Date.now();
       client.write(post(`Content-Length: ${BODY_BYTES}`, '/no-existe'));
-      const drip = setInterval(() => client.write('x'), 100);
+      // El máximo se cuenta en gotas, no con el reloj: si la máquina se para, el
+      // intervalo no recupera las perdidas y la cuenta no crece.
+      const DRIP_MS = 100;
+      let drips = 0;
+      const drip = setInterval(() => {
+        drips += 1;
+        client.write('x');
+      }, DRIP_MS);
       try {
         expect((await client.next()).status).toBe(404);
         await client.untilClosed();
@@ -577,7 +584,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       expect(elapsed).toBeGreaterThan(
         DISCARD_TIMEOUT_MS - CLOSE_GRACE_MS - 100,
       );
-      expect(elapsed).toBeLessThan(DISCARD_TIMEOUT_MS + 1_000);
+      expect(drips).toBeLessThan((DISCARD_TIMEOUT_MS + 1_000) / DRIP_MS);
     }, 10_000);
   });
 });

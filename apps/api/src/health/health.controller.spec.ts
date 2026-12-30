@@ -21,6 +21,7 @@ const hanging = (): FakeProbe => ({
   check: jest.fn(() => new Promise<void>(() => undefined)),
 });
 
+const TIMEOUT_MS = 50;
 const REQUEST_ID = '8c1f0f2e-4b7a-4a51-9a3e-2d6f1c9e7b10';
 
 describe('API interna: GET /health y GET /ready', () => {
@@ -38,7 +39,7 @@ describe('API interna: GET /health y GET /ready', () => {
 
   async function start(database: FakeProbe, redis: FakeProbe) {
     const moduleRef = await Test.createTestingModule({
-      imports: [HealthModule.withProbes({ database, redis }, 50)],
+      imports: [HealthModule.withProbes({ database, redis }, TIMEOUT_MS)],
     }).compile();
     app = moduleRef.createNestApplication({ logger });
     app.use(requestContextMiddleware(logger));
@@ -52,6 +53,7 @@ describe('API interna: GET /health y GET /ready', () => {
     fetch(`${base}${path}`, { headers });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await app?.close();
     jest.clearAllMocks();
   });
@@ -99,14 +101,15 @@ describe('API interna: GET /health y GET /ready', () => {
 
   it('Redis que no responde (timeout) → 503 con redis down', async () => {
     await start(up(), hanging());
-    const started = Date.now();
+    const timers = jest.spyOn(global, 'setTimeout');
     const res = await get('/ready');
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
       status: 'not_ready',
       checks: { database: 'up', redis: 'down' },
     });
-    expect(Date.now() - started).toBeLessThan(1_000);
+    // El plazo es el configurado; que se cumpla lo prueba `run-probe.spec.ts`.
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), TIMEOUT_MS);
     expect(JSON.stringify(warn.mock.calls)).toContain('timeout');
   });
 

@@ -265,9 +265,51 @@ describe('redactSecrets', () => {
 
 describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
   const LENGTH = 4_096;
-  const MAX_MS = 50;
-  const fill = (unit: string) =>
-    unit.repeat(Math.ceil(LENGTH / unit.length)).slice(0, LENGTH);
+  const fill = (unit: string, length = LENGTH) =>
+    unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+
+  // Sin milisegundos fijos (BE-01-FIX-12): la vara de medir es una expresión
+  // cuadrática a propósito (reintenta desde cada inicio), ejecutada en la misma
+  // máquina y a la vez. Recorre la mitad de caracteres que el mensaje, así que
+  // cuesta la cuarta parte que otra igual sobre el mensaje entero: con el tope en
+  // 2 falla lo que llegue a la mitad de ese coste cuadrático.
+  // No se compara N con k·N: `a://` ya crece más que lineal, aunque con un coste
+  // muy pequeño, y su razón se confundiría con la de una regresión.
+  const QUADRATIC = /[\w.-]*token/i;
+  const MAX_RELATIVE_COST = 2;
+  // Un coste cúbico tarda unos 10 s por llamada con 4096 caracteres: se descarta
+  // antes con mensajes cortos, donde supera la referencia cientos de veces.
+  const SHORT_LENGTH = LENGTH / 4;
+  const MAX_SHORT_RELATIVE_COST = 20;
+
+  const elapsed = (run: () => void) => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  };
+
+  /**
+   * Mediana, por mensaje, de lo que cuesta sanearlo en relación con la
+   * referencia. Cada ronda mide ambos seguidos: la carga de la máquina afecta a
+   * los dos, y una pausa aislada no mueve la mediana.
+   */
+  const relativeCosts = (messages: string[], length: number): number[] => {
+    const ROUNDS = 9;
+    const WARM_UP = 2;
+    const reference = 'a'.repeat(length / 2);
+    const errors = messages.map((message) => new Error(message));
+    const samples = errors.map((): number[] => []);
+    for (let round = -WARM_UP; round < ROUNDS; round += 1) {
+      const base = elapsed(() => QUADRATIC.test(reference));
+      errors.forEach((error, i) => {
+        const cost = elapsed(() => sanitizeError(error)) / base;
+        if (round >= 0) samples[i].push(cost);
+      });
+    }
+    return samples.map(
+      (costs) => costs.sort((a, b) => a - b)[Math.floor(ROUNDS / 2)],
+    );
+  };
 
   // Antes: `token` repetido, unos 10 s.
   it.each([
@@ -294,20 +336,25 @@ describe('coste del saneado (ReDoS, BE-01-FIX-05)', () => {
     'eyJaaaa.',
     '\\',
     ' ',
-  ])('4096 caracteres de %j en menos de 50 ms', (unit) => {
-    // Con y sin final que obligue a llegar hasta él.
-    // El último supera el tope: además se corta y se descarta un token.
-    for (const message of [
-      fill(unit),
-      `${fill(unit).slice(0, -4)}=x@h`,
-      fill(unit).repeat(25),
-    ]) {
-      const error = new Error(message);
-      const start = performance.now();
-      sanitizeError(error);
-      expect(performance.now() - start).toBeLessThan(MAX_MS);
-    }
-  });
+  ])(
+    '4096 caracteres de %j cuestan menos que un recorrido cuadrático',
+    (unit) => {
+      // Con y sin final que obligue a llegar hasta él.
+      const shapes = (length: number) => [
+        fill(unit, length),
+        `${fill(unit, length).slice(0, -4)}=x@h`,
+      ];
+      const short = relativeCosts(shapes(SHORT_LENGTH), SHORT_LENGTH);
+      expect(Math.max(...short)).toBeLessThan(MAX_SHORT_RELATIVE_COST);
+
+      // El último supera el tope: además se corta y se descarta un token.
+      const full = relativeCosts(
+        [...shapes(LENGTH), fill(unit).repeat(25)],
+        LENGTH,
+      );
+      expect(Math.max(...full)).toBeLessThan(MAX_RELATIVE_COST);
+    },
+  );
 
   it('la clave repetida sin separadores se sigue reconociendo', () => {
     expect(redactSecrets(`${'token'.repeat(800)}=${SECRET}`)).toBe(
