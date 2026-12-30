@@ -14,8 +14,10 @@ import {
   DEFAULT_RECONCILE_MAX_JOBS,
   DEFAULT_RECONCILE_PAGE_SIZE,
 } from './dead-letter';
+import type { ReconcileCursor } from './dead-letter';
 import { DeadLetterProcessor } from './dead-letter-processor';
 import { QueueDeadLetterReconciler } from './dead-letter-reconciler';
+import type { ReconcileCursorStore } from './dead-letter-reconciler';
 import { deadLetterQueueName } from './job-policy';
 import { sanitizeError } from './sanitize';
 
@@ -41,10 +43,12 @@ export interface ReconcileScheduleOptions {
   /** Jobs por página (1..1000; por defecto 100). */
   readonly pageSize?: number;
   /**
-   * Jobs `failed` examinados por barrido, los más recientes primero (1..10000;
-   * por defecto 1000). Todos los barridos empiezan por el más reciente: si
-   * hay más de `maxJobs` fallos por intervalo, los más antiguos no se
-   * examinan. Subir `maxJobs` o bajar `intervalMs` en ese caso.
+   * Cupo de jobs `failed` por barrido (1..10000; por defecto 1000). Cada
+   * barrido examina los `maxJobs` más recientes y, si hay más, otros `maxJobs`
+   * de los antiguos, siguiendo donde acabó el anterior (hasta 2 x `maxJobs`).
+   * Con F jobs en `failed`, todos quedan examinados en 2 x ceil(F / maxJobs)
+   * barridos como mucho: con los valores por defecto y F = 50 000, unas 8 h,
+   * frente a los 14 días que los conserva `removeOnFail`.
    */
   readonly maxJobs?: number;
 }
@@ -70,6 +74,31 @@ export function resolveReconcileSchedule(
   return resolved;
 }
 
+/**
+ * Cursores en Redis: hash `<prefix>:dead-letter-reconcile:cursors`, un campo
+ * por cola. Los comparten todas las réplicas y sobreviven a los reinicios. Un
+ * valor ilegible equivale a empezar otra vuelta.
+ */
+class RedisReconcileCursors implements ReconcileCursorStore {
+  /** La cola técnica se crea al arrancar, después de descubrir las colas. */
+  constructor(private readonly technicalQueue: () => Queue) {}
+
+  async load(queueName: string): Promise<ReconcileCursor> {
+    const queue = this.technicalQueue();
+    const client = await queue.getBackend().client;
+    const stored = await client.hget(queue.toKey('cursors'), queueName);
+    return stored !== null && /^\d{1,15}$/.test(stored) ? Number(stored) : null;
+  }
+
+  async save(queueName: string, cursor: ReconcileCursor): Promise<void> {
+    const queue = this.technicalQueue();
+    const client = await queue.getBackend().client;
+    const key = queue.toKey('cursors');
+    if (cursor === null) await client.hdel(key, queueName);
+    else await client.hset(key, { [queueName]: cursor });
+  }
+}
+
 const SCHEDULE_OPTIONS = Symbol('DEAD_LETTER_RECONCILE_OPTIONS');
 
 /**
@@ -91,7 +120,10 @@ const SCHEDULE_OPTIONS = Symbol('DEAD_LETTER_RECONCILE_OPTIONS');
  *   inaccesible más de `lockDuration`, 30 s), BullMQ puede dárselo a otro
  *   mientras el primero sigue. También puede coincidir un `reconcile` lanzado
  *   a mano desde otro proceso. Es inocuo: el alta usa `dl-<id>`, que BullMQ
- *   deduplica.
+ *   deduplica, y un cursor pisado solo retrasa jobs a la vuelta siguiente.
+ *
+ * Los `failed` antiguos se recorren por tramos con un cursor por cola guardado
+ * en Redis (ver `DeadLetterQueue.reconcileOlder`).
  *
  * Al retirar una cola del código su scheduler sigue en Redis (borrarlo aquí
  * rompería despliegues graduales): hay que quitarlo con
@@ -105,6 +137,9 @@ export class DeadLetterReconcileScheduler
   private readonly reconcilers = new Map<string, QueueDeadLetterReconciler>();
   /** Colas cuyo scheduler aún no se ha guardado en Redis. */
   private readonly pending = new Set<string>();
+  private readonly cursors = new RedisReconcileCursors(
+    () => this.queue as Queue,
+  );
   private queue: Queue | undefined;
   private worker: Worker | undefined;
   private retryTimer: NodeJS.Timeout | undefined;
@@ -171,7 +206,7 @@ export class DeadLetterReconcileScheduler
       options ??= source.opts;
       this.reconcilers.set(
         name,
-        new QueueDeadLetterReconciler(source, deadLetter),
+        new QueueDeadLetterReconciler(source, deadLetter, this.cursors),
       );
       this.pending.add(name);
     }

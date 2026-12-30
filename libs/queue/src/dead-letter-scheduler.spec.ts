@@ -23,6 +23,20 @@ type Sweep = (job: { id: string; data: unknown }) => Promise<void>;
 
 /** Fallo del siguiente `setGlobalConcurrency` (se consume una vez). */
 let mockConcurrencyError: Error | undefined;
+/** Hashes de Redis: `clave|campo` → valor. */
+const mockHashes = new Map<string, string>();
+const mockRedis = {
+  hget: (key: string, field: string) =>
+    Promise.resolve(mockHashes.get(`${key}|${field}`) ?? null),
+  hset: (key: string, data: Record<string, number>) => {
+    for (const [field, value] of Object.entries(data)) {
+      mockHashes.set(`${key}|${field}`, String(value));
+    }
+    return Promise.resolve(1);
+  },
+  hdel: (key: string, field: string) =>
+    Promise.resolve(Number(mockHashes.delete(`${key}|${field}`))),
+};
 const mockCalls: string[] = [];
 const mockQueues: MockQueue[] = [];
 const mockWorkers: MockWorker[] = [];
@@ -41,6 +55,8 @@ class MockQueue {
     mockCalls.push(`upsert:${id}`);
     return Promise.resolve();
   });
+  readonly toKey = (type: string) => `mini-hr:${this.name}:${type}`;
+  readonly getBackend = () => ({ client: Promise.resolve(mockRedis) });
   readonly close = jest.fn(() => {
     mockCalls.push('queue.close');
     return Promise.resolve();
@@ -111,6 +127,7 @@ function fakeQueues(name: string) {
       name,
       opts: { connection, prefix: 'mini-hr', defaultJobOptions: {} },
       getFailed: jest.fn(() => Promise.resolve([failed])),
+      getFailedCount: jest.fn(() => Promise.resolve(1)),
     },
     dlq: {
       name: `${name}.dlq`,
@@ -133,6 +150,7 @@ describe('DeadLetterReconcileScheduler', () => {
 
   beforeEach(() => {
     mockCalls.length = mockQueues.length = mockWorkers.length = 0;
+    mockHashes.clear();
     closeApp = undefined;
     const spy = (level: 'log' | 'warn' | 'error') =>
       jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined);
@@ -228,6 +246,45 @@ describe('DeadLetterReconcileScheduler', () => {
     await sweep({ id: 'r3', data: { queue: 'email' } });
     expect([...email.stored.keys()]).toEqual(['dl-1']);
     expect(email.dlq.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('los failed antiguos avanzan con un cursor en Redis que sobrevive al reinicio', async () => {
+    const email = fakeQueues('email');
+    // De más a menos reciente: '7' ... '1'.
+    const jobs = [7, 6, 5, 4, 3, 2, 1].map((n) => ({
+      id: String(n),
+      name: 'send',
+      queueName: 'email',
+      data: {},
+      attemptsMade: 5,
+      opts: { attempts: 5 },
+      failedReason: 'caído',
+      finishedOn: n,
+    }));
+    email.source.getFailedCount.mockImplementation(() => Promise.resolve(7));
+    email.source.getFailed.mockImplementation(((start: number, end: number) =>
+      Promise.resolve(jobs.slice(start, end + 1))) as never);
+    const field = `mini-hr:${DEAD_LETTER_RECONCILE_QUEUE}:cursors|email`;
+    const options = { pageSize: 2, maxJobs: 2 };
+    const job = { id: 'r', data: { queue: 'email' } };
+
+    await start(emailProviders(email), options);
+    await mockWorkers[0].sweep(job);
+    expect(mockHashes.get(field)).toBe('4');
+    await closeApp!();
+
+    // Otro proceso (o el mismo tras reiniciar) sigue donde acabó.
+    await start(emailProviders(email), options);
+    await mockWorkers[1].sweep(job);
+    expect(mockHashes.get(field)).toBe('2');
+    await mockWorkers[1].sweep(job);
+    expect(mockHashes.has(field)).toBe(false);
+    expect(email.stored.size).toBe(7);
+
+    // Valor ilegible: empieza otra vuelta (caso negativo).
+    mockHashes.set(field, 'no-es-un-cursor');
+    await mockWorkers[1].sweep(job);
+    expect(mockHashes.get(field)).toBe('4');
   });
 
   it('dos barridos simultáneos de la misma cola comparten uno', async () => {

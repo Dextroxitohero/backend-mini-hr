@@ -31,6 +31,7 @@ function fakes() {
   };
   const source = {
     name: 'email',
+    getFailedCount: jest.fn(() => Promise.resolve(2)),
     getFailed: jest.fn((start: number) =>
       Promise.resolve(start === 0 ? [failedJob('1'), failedJob('2')] : []),
     ),
@@ -102,6 +103,60 @@ describe('QueueDeadLetterReconciler (puerto de conciliación)', () => {
     // Terminado el barrido, uno nuevo vuelve a leer la cola.
     await reconciler.reconcile();
     expect(source.getFailed).toHaveBeenCalledTimes(2);
+  });
+
+  describe('con cursor: recientes más un tramo de antiguos', () => {
+    function withCursor(initial: number | null) {
+      const { dlq, source, stored } = fakes();
+      // De más a menos reciente: '9' ... '1'.
+      const jobs = [9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => ({
+        ...failedJob(String(n)),
+        finishedOn: n,
+      }));
+      source.getFailedCount.mockImplementation(() => Promise.resolve(9));
+      source.getFailed.mockImplementation(((start: number, end: number) =>
+        Promise.resolve(jobs.slice(start, end + 1))) as never);
+      let cursor = initial;
+      const cursors = {
+        load: jest.fn(() => Promise.resolve(cursor)),
+        save: jest.fn((_queue: string, next: number | null) => {
+          cursor = next;
+          return Promise.resolve();
+        }),
+      };
+      const reconciler = new QueueDeadLetterReconciler(
+        source as never,
+        dlq as never,
+        cursors,
+      );
+      return { reconciler, cursors, source, stored };
+    }
+    const limits = { pageSize: 3, maxJobs: 3 };
+
+    it('suma ambos informes y guarda el avance', async () => {
+      const { reconciler, cursors, stored } = withCursor(null);
+      expect(await reconciler.reconcile(limits)).toMatchObject({
+        scanned: 6,
+        moved: 6,
+      });
+      expect(cursors.save).toHaveBeenLastCalledWith('email', 4);
+      await reconciler.reconcile(limits);
+      expect(cursors.save).toHaveBeenLastCalledWith('email', null);
+      expect(stored.size).toBe(9);
+    });
+
+    it('si el tramo falla no avanza el cursor (caso negativo)', async () => {
+      const { reconciler, cursors, source, stored } = withCursor(7);
+      const read = source.getFailed.getMockImplementation()!;
+      source.getFailed.mockImplementation((start) =>
+        start >= 3 ? Promise.reject(new Error('caído')) : read(start),
+      );
+      await expect(reconciler.reconcile(limits)).rejects.toThrow('caído');
+      expect(cursors.save).not.toHaveBeenCalled();
+      source.getFailed.mockImplementation(read);
+      await reconciler.reconcile(limits);
+      expect(stored.has('dl-6')).toBe(true);
+    });
   });
 
   it('error al leer failed: registra saneado y rechaza (caso negativo)', async () => {

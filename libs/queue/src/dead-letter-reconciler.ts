@@ -3,6 +3,7 @@ import type { Queue } from 'bullmq';
 import { DeadLetterQueue } from './dead-letter';
 import type {
   FailedJobSource,
+  ReconcileCursor,
   ReconcileOptions,
   ReconcileReport,
 } from './dead-letter';
@@ -19,11 +20,29 @@ export interface DeadLetterReconciler {
   reconcile(options?: ReconcileOptions): Promise<ReconcileReport>;
 }
 
+/** Guarda entre barridos el avance por los `failed` antiguos de una cola. */
+export interface ReconcileCursorStore {
+  load(queueName: string): Promise<ReconcileCursor>;
+  save(queueName: string, cursor: ReconcileCursor): Promise<void>;
+}
+
+function sumReports(a: ReconcileReport, b: ReconcileReport): ReconcileReport {
+  return {
+    scanned: a.scanned + b.scanned,
+    moved: a.moved + b.moved,
+    duplicate: a.duplicate + b.duplicate,
+    skipped: a.skipped + b.skipped,
+    errors: a.errors + b.errors,
+  };
+}
+
 /**
- * Concilia `failed` de una cola con su DLQ. Una sola ejecución a la vez por
- * instancia: las llamadas solapadas comparten el barrido en curso. Registra
- * un resumen (sin datos del job) y propaga los errores de lectura de la cola
- * tras registrarlos saneados.
+ * Concilia `failed` de una cola con su DLQ. Con `cursors`, cada barrido
+ * examina los `maxJobs` más recientes y además un tramo de los antiguos
+ * (`DeadLetterQueue.reconcileOlder`); sin él, solo los recientes. Una sola
+ * ejecución a la vez por instancia: las llamadas solapadas comparten el
+ * barrido en curso. Registra un resumen (sin datos del job) y propaga los
+ * errores de lectura de la cola tras registrarlos saneados.
  */
 export class QueueDeadLetterReconciler implements DeadLetterReconciler {
   private readonly logger = new Logger(QueueDeadLetterReconciler.name);
@@ -33,6 +52,7 @@ export class QueueDeadLetterReconciler implements DeadLetterReconciler {
   constructor(
     private readonly source: FailedJobSource,
     dlq: DlqQueue | DeadLetterQueue,
+    private readonly cursors?: ReconcileCursorStore,
   ) {
     this.deadLetter =
       dlq instanceof DeadLetterQueue ? dlq : new DeadLetterQueue(dlq);
@@ -49,13 +69,29 @@ export class QueueDeadLetterReconciler implements DeadLetterReconciler {
     return run;
   }
 
+  private async sweep(options: ReconcileOptions): Promise<ReconcileReport> {
+    const recent = await this.deadLetter.reconcile(this.source, options);
+    if (!this.cursors) return recent;
+    const from = await this.cursors.load(this.source.name);
+    const older = await this.deadLetter.reconcileOlder(
+      this.source,
+      from,
+      options,
+    );
+    // Después del tramo: si falla a medias, el siguiente barrido lo repite.
+    if (older.cursor !== from) {
+      await this.cursors.save(this.source.name, older.cursor);
+    }
+    return sumReports(recent, older.report);
+  }
+
   private async run(options: ReconcileOptions): Promise<ReconcileReport> {
     const fields = {
       queue: this.source.name,
       deadLetterQueue: this.deadLetter.name,
     };
     try {
-      const report = await this.deadLetter.reconcile(this.source, options);
+      const report = await this.sweep(options);
       if (report.moved > 0 || report.errors > 0) {
         this.logger.warn({
           msg: 'Conciliación de la DLQ',

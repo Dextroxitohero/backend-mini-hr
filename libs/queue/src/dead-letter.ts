@@ -136,7 +136,10 @@ type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
 /** Cola original para `replay`/`discard`: reencolar y retirar el original. */
 export type DeadLetterSourceQueue = Pick<Queue, 'add' | 'getJob' | 'name'>;
 /** Cola original vista por la conciliación: solo se leen sus `failed`. */
-export type FailedJobSource = Pick<Queue, 'getFailed' | 'name'>;
+export type FailedJobSource = Pick<
+  Queue,
+  'getFailed' | 'getFailedCount' | 'name'
+>;
 
 /** Límites de un barrido de conciliación. */
 export interface ReconcileOptions {
@@ -152,10 +155,47 @@ export interface ReconcileReport {
   readonly scanned: number;
   readonly moved: number;
   readonly duplicate: number;
-  /** Huecos de `getFailed` (job eliminado entre la lectura y la carga). */
+  /** Jobs sin id o de otra cola. */
   readonly skipped: number;
-  /** Jobs que no se pudieron escribir en la DLQ (vuelven en el siguiente barrido). */
+  /**
+   * Jobs que no se pudieron escribir en la DLQ. Se repiten en el siguiente
+   * barrido (recientes) o en la siguiente vuelta (antiguos).
+   */
   readonly errors: number;
+}
+
+/**
+ * Avance de la vuelta por los `failed` antiguos: `finishedOn` (ms) del último
+ * job examinado, o `null` si toca empezar una vuelta nueva.
+ */
+export type ReconcileCursor = number | null;
+
+/** Resultado de un tramo de `failed` antiguos. */
+export interface OlderReconcileResult {
+  readonly report: ReconcileReport;
+  /** Cursor para el siguiente tramo. */
+  readonly cursor: ReconcileCursor;
+}
+
+type MutableReport = { -readonly [K in keyof ReconcileReport]: number };
+
+function emptyReport(): MutableReport {
+  return { scanned: 0, moved: 0, duplicate: 0, skipped: 0, errors: 0 };
+}
+
+function reconcileLimits(options: ReconcileOptions) {
+  return {
+    pageSize: bounded(
+      options.pageSize,
+      DEFAULT_RECONCILE_PAGE_SIZE,
+      MAX_RECONCILE_PAGE_SIZE,
+    ),
+    maxJobs: bounded(
+      options.maxJobs,
+      DEFAULT_RECONCILE_MAX_JOBS,
+      MAX_RECONCILE_JOBS,
+    ),
+  };
 }
 
 export const DEFAULT_RECONCILE_PAGE_SIZE = 100;
@@ -296,56 +336,110 @@ export class DeadLetterQueue {
    * veces (inocuo: `duplicate`) o quedar para el siguiente barrido. Un error
    * al escribir un job no corta el barrido: se cuenta en `errors`. Rechaza si
    * la DLQ no es la de `source`.
+   *
+   * Solo examina los `maxJobs` más recientes; para el resto, ver
+   * `reconcileOlder`.
    */
   async reconcile(
     source: FailedJobSource,
     options: ReconcileOptions = {},
   ): Promise<ReconcileReport> {
+    this.assertSource(source);
+    const { pageSize, maxJobs } = reconcileLimits(options);
+    const report = emptyReport();
+    // El final lo marca el total, no una página corta: `getFailed` omite los
+    // ids cuyo job ya no existe.
+    const end = Math.min(maxJobs, await source.getFailedCount());
+    for (let start = 0; start < end; start += pageSize) {
+      const last = Math.min(start + pageSize, maxJobs) - 1;
+      for (const job of await source.getFailed(start, last)) {
+        await this.reconcileJob(source, job, report, options.now);
+      }
+    }
+    return report;
+  }
+
+  /**
+   * Un tramo de los `failed` que `reconcile` no alcanza: los que van detrás
+   * de los `maxJobs` más recientes (BE-01-FIX-05). Cada llamada sigue donde
+   * acabó la anterior (`cursor`) hacia el más antiguo y, al llegar al final,
+   * devuelve `null`: la siguiente empieza otra vuelta.
+   *
+   * El cursor es una fecha (`finishedOn`, el orden real de `failed`), no una
+   * posición: no le afectan los fallos nuevos, los que borra `removeOnFail` ni
+   * los que retira `replay`/`discard` entre tramos.
+   *
+   * Garantía: con F jobs en `failed`, una vuelta termina en ceil(F / maxJobs)
+   * tramos como mucho (cada uno examina al menos `maxJobs` más antiguos que el
+   * cursor, o llega al final) y examina todos los que ya eran antiguos cuando
+   * empezó. Un job que pase a ser antiguo a mitad de vuelta, o que se escape
+   * porque se retiran otros durante la lectura del tramo, se examina en la
+   * siguiente: 2 x ceil(F / maxJobs) tramos en el peor caso.
+   *
+   * Coste por tramo: `maxJobs` lecturas de job y de su entrada en la DLQ, más
+   * ~log2(F) lecturas sueltas para situar el cursor. Se pasa de `maxJobs` solo
+   * para no partir un grupo con el mismo `finishedOn`. Con F <= maxJobs solo
+   * lee el total.
+   */
+  async reconcileOlder(
+    source: FailedJobSource,
+    cursor: ReconcileCursor,
+    options: ReconcileOptions = {},
+  ): Promise<OlderReconcileResult> {
+    this.assertSource(source);
+    const { pageSize, maxJobs } = reconcileLimits(options);
+    const report = emptyReport();
+    const total = await source.getFailedCount();
+    const first =
+      cursor === null
+        ? maxJobs
+        : await firstOlderThan(source, cursor, maxJobs, total, pageSize);
+
+    let reached = cursor;
+    let examined = 0;
+    for (let start = first; start < total; start += pageSize) {
+      for (const job of await source.getFailed(start, start + pageSize - 1)) {
+        const at = finishedOnOf(job);
+        const older = at !== undefined && (reached === null || at < reached);
+        if (older && examined >= maxJobs) return { report, cursor: reached };
+        await this.reconcileJob(source, job, report, options.now);
+        // Lo ya visto (el cursor quedó atrás) no gasta el cupo: así cada tramo
+        // avanza siempre.
+        if (at === undefined || cursor === null || at < cursor) examined += 1;
+        if (older) reached = at;
+      }
+    }
+    return { report, cursor: null };
+  }
+
+  private assertSource(source: FailedJobSource): void {
     if (this.dlq.name !== `${source.name}${DEAD_LETTER_SUFFIX}`) {
       throw new Error('La DLQ no corresponde a la cola conciliada');
     }
-    const pageSize = bounded(
-      options.pageSize,
-      DEFAULT_RECONCILE_PAGE_SIZE,
-      MAX_RECONCILE_PAGE_SIZE,
-    );
-    const maxJobs = bounded(
-      options.maxJobs,
-      DEFAULT_RECONCILE_MAX_JOBS,
-      MAX_RECONCILE_JOBS,
-    );
-    const report = {
-      scanned: 0,
-      moved: 0,
-      duplicate: 0,
-      skipped: 0,
-      errors: 0,
-    };
+  }
 
-    for (let start = 0; start < maxJobs; start += pageSize) {
-      const end = Math.min(start + pageSize, maxJobs) - 1;
-      const page: (Job | undefined)[] = await source.getFailed(start, end);
-      for (const job of page) {
-        report.scanned += 1;
-        if (!job || job.queueName !== source.name) {
-          report.skipped += 1;
-          continue;
-        }
-        try {
-          const outcome = await this.moveToDeadLetter(job, storedFailure(job), {
-            now: options.now,
-            knownFailed: true,
-          });
-          if (outcome === 'moved') report.moved += 1;
-          else if (outcome === 'duplicate') report.duplicate += 1;
-          else report.skipped += 1;
-        } catch {
-          report.errors += 1;
-        }
-      }
-      if (page.length < end - start + 1) break;
+  private async reconcileJob(
+    source: FailedJobSource,
+    job: Job | undefined,
+    report: MutableReport,
+    now: Date | undefined,
+  ): Promise<void> {
+    report.scanned += 1;
+    if (!job || job.queueName !== source.name) {
+      report.skipped += 1;
+      return;
     }
-    return report;
+    try {
+      const outcome = await this.moveToDeadLetter(job, storedFailure(job), {
+        now,
+        knownFailed: true,
+      });
+      if (outcome === 'moved') report.moved += 1;
+      else if (outcome === 'duplicate') report.duplicate += 1;
+      else report.skipped += 1;
+    } catch {
+      report.errors += 1;
+    }
   }
 
   async list(limit = 50): Promise<DeadLetterPayload[]> {
@@ -410,6 +504,38 @@ export class DeadLetterQueue {
     await dlJob.remove();
     return true;
   }
+}
+
+function finishedOnOf(job: Job | undefined): number | undefined {
+  return typeof job?.finishedOn === 'number' ? job.finishedOn : undefined;
+}
+
+/**
+ * Primera posición de `failed` en [from, total) anterior a `cursor`, por
+ * búsqueda binaria (`failed` va de más a menos reciente por `finishedOn`). Si
+ * no puede leer una fecha, retrocede: como mucho se repiten jobs ya vistos.
+ */
+async function firstOlderThan(
+  source: FailedJobSource,
+  cursor: number,
+  from: number,
+  total: number,
+  pageSize: number,
+): Promise<number> {
+  let low = from;
+  let high = total;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    let jobs = await source.getFailed(middle, middle);
+    if (jobs.length === 0) {
+      // Id sin job: sirve el siguiente que exista.
+      jobs = await source.getFailed(middle, middle + pageSize - 1);
+    }
+    const at = finishedOnOf(jobs[0]);
+    if (at !== undefined && at >= cursor) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 /** Quita el job original solo si sigue en `failed` (no toca jobs vivos). */

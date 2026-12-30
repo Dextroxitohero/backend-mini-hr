@@ -112,6 +112,12 @@ class FakeQueue {
     );
   }
 
+  getFailedCount() {
+    return Promise.resolve(
+      [...this.jobs.values()].filter((j) => j.state === 'failed').length,
+    );
+  }
+
   /** Como BullMQ: los más recientes primero. */
   getFailed(start: number, end: number) {
     return Promise.resolve(
@@ -475,6 +481,140 @@ describe('DeadLetterQueue.replay ante una caída (BE-01-FIX-04)', () => {
     expect(
       replayJobId({ ...entry, failedAt: '2026-12-18T06:00:00.000Z' }),
     ).not.toBe(replayJobId(entry));
+  });
+});
+
+describe('DeadLetterQueue.reconcileOlder (BE-01-FIX-05)', () => {
+  const limits = { pageSize: 4, maxJobs: 5 };
+
+  /** `count` fallos, uno por ms; el id más alto es el más reciente. */
+  function setup(count: number) {
+    const source = new FakeQueue('email');
+    for (let i = 1; i <= count; i++) {
+      source.seedFailed(String(i), { finishedOn: FINISHED_ON + i });
+    }
+    const dlqQueue = new FakeQueue('email.dlq');
+    return { source, dlqQueue, dlq: dlqFor(dlqQueue) };
+  }
+
+  const ids = (queue: FakeQueue) =>
+    [...queue.jobs.keys()]
+      .map((id) => Number(id.replace('dl-', '')))
+      .sort((a, b) => a - b);
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  it('reconcile solo no llega a los antiguos (caso negativo)', async () => {
+    const { source, dlqQueue, dlq } = setup(23);
+    for (let i = 0; i < 5; i++) await dlq.reconcile(source as never, limits);
+    expect(ids(dlqQueue)).toEqual(range(19, 23));
+  });
+
+  it('recorre todos los antiguos por tramos y empieza otra vuelta', async () => {
+    const { source, dlqQueue, dlq } = setup(23);
+    let cursor: number | null = null;
+    const cursors: (number | null)[] = [];
+    for (let i = 0; i < 4; i++) {
+      const result = await dlq.reconcileOlder(source as never, cursor, limits);
+      ({ cursor } = result);
+      cursors.push(cursor);
+    }
+    // 18 antiguos en tramos de 5; los 5 recientes son de `reconcile`.
+    expect(cursors).toEqual([
+      FINISHED_ON + 14,
+      FINISHED_ON + 9,
+      FINISHED_ON + 4,
+      null,
+    ]);
+    expect(ids(dlqQueue)).toEqual(range(1, 18));
+  });
+
+  it('fallos nuevos, borrados y reprocesados entre tramos no lo descolocan', async () => {
+    const { source, dlqQueue, dlq } = setup(60);
+    let cursor: number | null = null;
+    let next = 60;
+    let sweeps = 0;
+    do {
+      const result = await dlq.reconcileOlder(source as never, cursor, limits);
+      ({ cursor } = result);
+      sweeps += 1;
+      // Entran más fallos que el cupo del tramo y se retiran recientes.
+      for (let i = 0; i < 7; i++) {
+        next += 1;
+        source.seedFailed(String(next), { finishedOn: FINISHED_ON + next });
+      }
+      for (const gone of [next, next - 1, next - 2]) {
+        source.jobs.delete(String(gone));
+      }
+      // Se retiran ya examinados, incluido el del propio cursor.
+      if (cursor !== null) source.jobs.delete(String(cursor - FINISHED_ON));
+    } while (cursor !== null);
+    expect(sweeps).toBe(11);
+    expect(ids(dlqQueue).slice(0, 55)).toEqual(range(1, 55));
+  });
+
+  it('no parte un grupo con el mismo finishedOn', async () => {
+    const { source, dlqQueue, dlq } = setup(20);
+    for (let i = 3; i <= 14; i++) {
+      source.jobs.get(String(i))!.finishedOn = FINISHED_ON + 3;
+    }
+    const first = await dlq.reconcileOlder(source as never, null, limits);
+    expect(first.cursor).toBe(FINISHED_ON + 3);
+    expect(ids(dlqQueue)).toEqual(range(3, 15));
+    const second = await dlq.reconcileOlder(
+      source as never,
+      first.cursor,
+      limits,
+    );
+    expect(second.cursor).toBeNull();
+    expect(ids(dlqQueue)).toEqual(range(1, 15));
+  });
+
+  it('ids sin job (getFailed los omite) no cortan ningún barrido', async () => {
+    const { source, dlqQueue, dlq } = setup(23);
+    const holes = [22, 12, 11, 10];
+    jest.spyOn(source, 'getFailed').mockImplementation((start, end) =>
+      Promise.resolve(
+        range(1, 23)
+          .reverse()
+          .slice(start, end + 1)
+          .filter((id) => !holes.includes(id))
+          .map((id) => source.jobs.get(String(id))!),
+      ),
+    );
+    await dlq.reconcile(source as never, limits);
+    let cursor: number | null = null;
+    let sweeps = 0;
+    do {
+      ({ cursor } = await dlq.reconcileOlder(source as never, cursor, limits));
+      sweeps += 1;
+    } while (cursor !== null && sweeps < 10);
+    expect(cursor).toBeNull();
+    expect(ids(dlqQueue)).toEqual(
+      range(1, 23).filter((id) => !holes.includes(id)),
+    );
+  });
+
+  it('sin antiguos solo lee el total y descarta el cursor', async () => {
+    const { source, dlq } = setup(5);
+    const getFailed = jest.spyOn(source, 'getFailed');
+    const result = await dlq.reconcileOlder(source as never, 1, limits);
+    expect(result).toEqual({
+      cursor: null,
+      report: { scanned: 0, moved: 0, duplicate: 0, skipped: 0, errors: 0 },
+    });
+    expect(getFailed).not.toHaveBeenCalled();
+  });
+
+  it('DLQ de otra cola → rechaza (caso negativo)', async () => {
+    const { source } = setup(9);
+    await expect(
+      dlqFor(new FakeQueue('reports.dlq')).reconcileOlder(
+        source as never,
+        null,
+        limits,
+      ),
+    ).rejects.toThrow('no corresponde');
   });
 });
 

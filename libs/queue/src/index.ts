@@ -24,6 +24,8 @@ export type {
   DeadLetterSourceQueue,
   FailedJobSource,
   MoveToDeadLetterOptions,
+  OlderReconcileResult,
+  ReconcileCursor,
   ReconcileOptions,
   ReconcileReport,
 } from './dead-letter';
@@ -33,7 +35,10 @@ export {
 } from './dead-letter-processor';
 export type { FailedEventOutcome } from './dead-letter-processor';
 export { QueueDeadLetterReconciler } from './dead-letter-reconciler';
-export type { DeadLetterReconciler } from './dead-letter-reconciler';
+export type {
+  DeadLetterReconciler,
+  ReconcileCursorStore,
+} from './dead-letter-reconciler';
 export {
   DEAD_LETTER_RECONCILE_QUEUE,
   DEFAULT_RECONCILE_INTERVAL_MS,
