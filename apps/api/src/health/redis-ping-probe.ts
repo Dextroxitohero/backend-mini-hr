@@ -5,6 +5,8 @@ import type { DependencyProbe } from './dependency-probe';
 
 /** Subconjunto de ioredis que usa la sonda (inyectable en pruebas). */
 export interface RedisPingClient {
+  /** `end`: conexión cerrada y sin reintentos pendientes. */
+  readonly status: string;
   connect(): Promise<void>;
   ping(): Promise<string>;
   disconnect(): void;
@@ -53,7 +55,9 @@ export class RedisPingProbe implements DependencyProbe {
       if (reply !== 'PONG') throw new Error('unexpected reply');
     } finally {
       signal.removeEventListener('abort', onAbort);
-      client.disconnect();
+      // Con el socket ya cerrado, `disconnect()` de ioredis programa un timer de
+      // 2 s que nadie cancela (espera un `close` que ya ocurrió).
+      if (client.status !== 'end') client.disconnect();
     }
   }
 }

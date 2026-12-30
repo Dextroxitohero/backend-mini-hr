@@ -1,5 +1,6 @@
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { Redis } from 'ioredis';
 import type { RedisOptions } from 'ioredis';
 import { RedisPingProbe } from './redis-ping-probe';
 import type { RedisPingClient } from './redis-ping-probe';
@@ -8,6 +9,7 @@ const URL_SINTETICA = 'redis://:solo-prueba-unitaria@redis.internal:6380/2';
 
 function fakeClient(overrides: Partial<RedisPingClient> = {}) {
   const client = {
+    status: 'ready',
     connect: jest.fn(() => Promise.resolve()),
     ping: jest.fn(() => Promise.resolve('PONG')),
     disconnect: jest.fn(),
@@ -98,5 +100,18 @@ describe('RedisPingProbe', () => {
         `redis://:solo-prueba-unitaria@127.0.0.1:${port}/0`,
       ).check(new AbortController().signal),
     ).rejects.toThrow();
+  });
+
+  it('con ioredis real y Redis caído: no desconecta tras el cierre (dejaría un timer vivo)', async () => {
+    let client: Redis | undefined;
+    let disconnect: jest.SpyInstance | undefined;
+    const probe = new RedisPingProbe('redis://127.0.0.1:1/0', (options) => {
+      client = new Redis(options);
+      disconnect = jest.spyOn(client, 'disconnect');
+      return client;
+    });
+    await expect(probe.check(new AbortController().signal)).rejects.toThrow();
+    expect(client?.status).toBe('end');
+    expect(disconnect).not.toHaveBeenCalled();
   });
 });
