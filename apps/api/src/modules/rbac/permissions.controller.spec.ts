@@ -219,7 +219,7 @@ describe('GET /api/v1/permissions (BE-05-002)', () => {
     const res = await getPermissions({
       ...tenantContext(['permissions:read']),
       ...override,
-    } as unknown as AuthorizationContext);
+    });
     expect(res.status).toBe(403);
     expect(res.body).toEqual(envelope('FORBIDDEN'));
   });
