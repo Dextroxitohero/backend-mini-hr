@@ -5,6 +5,7 @@ import {
   checkRoleCreation,
   checkRoleMutation,
   checkRolePermissionsChange,
+  checkRoleRevocation,
 } from './role-grant.policy';
 import type { GrantableRole, TargetMembership } from './role-grant.policy';
 
@@ -49,6 +50,7 @@ const membership = (
   membershipId: 'membresia-b',
   userId: 'usuario-b',
   tenantId: 'tenant-a',
+  companyAccess: { kind: 'unrestricted' },
   ...overrides,
 });
 const OWN = { membershipId: 'membresia-a', userId: 'usuario-a' };
@@ -288,11 +290,148 @@ describe('política de escalamiento (BE-05-007)', () => {
     });
   });
 
+  describe('revocar un rol', () => {
+    const revoke = (
+      by: AuthorizationContext,
+      roleData: object = {},
+      to: Partial<TargetMembership> = {},
+    ) =>
+      checkRoleRevocation(by, role(['audit:read'], roleData), membership(to))
+        ?.reason;
+
+    it('permite revocar un rol con permisos no poseídos, también a uno mismo', () => {
+      expect(revoke(actor([]))).toBe(ALLOWED);
+      expect(revoke(actor([]), {}, OWN)).toBe(ALLOWED);
+    });
+
+    it.each<
+      [string, AuthorizationContext, object, Partial<TargetMembership>, string]
+    >([
+      [
+        'un rol de plataforma',
+        actor([]),
+        PLATFORM,
+        {},
+        'platform_role_read_only',
+      ],
+      [
+        'un rol de otro tenant',
+        actor([]),
+        { tenantId: 'tenant-b' },
+        {},
+        'out_of_scope',
+      ],
+      [
+        'a una membresía de otro tenant',
+        actor([]),
+        {},
+        { tenantId: 'tenant-b' },
+        'out_of_scope',
+      ],
+      [
+        'a una membresía de plataforma',
+        actor([]),
+        {},
+        { tenantId: null },
+        'out_of_scope',
+      ],
+      [
+        'desde self',
+        actor([], { scope: 'self' }),
+        {},
+        {},
+        'actor_scope_not_allowed',
+      ],
+    ])('deniega revocar %s', (_label, by, roleData, to, reason) => {
+      expect(revoke(by, roleData, to)).toBe(reason);
+    });
+  });
+
+  describe('actor restringido a empresas (D-11)', () => {
+    const only = (...companyIds: string[]) =>
+      ({ kind: 'restricted', companyIds }) as const;
+    const by = actor(['roles:read'], { companyAccess: only('e-1', 'e-2') });
+    const everywhere = actor(['roles:read']);
+    /** Mismo resultado esperado al asignar y al revocar. */
+    const both = (from: AuthorizationContext, companyAccess: unknown) => {
+      const to = membership({ companyAccess: companyAccess as never });
+      return [
+        checkRoleAssignment(from, role(['roles:read']), to, catalog)?.reason,
+        checkRoleRevocation(from, role(['roles:read']), to)?.reason,
+      ];
+    };
+
+    it.each<[string, unknown]>([
+      ['una de sus empresas', only('e-2')],
+      ['sus mismas empresas, en otro orden', only('e-2', 'e-1')],
+    ])('asigna y revoca a una membresía con %s', (_label, access) => {
+      expect(both(by, access)).toEqual([ALLOWED, ALLOWED]);
+    });
+
+    it.each<[string, unknown]>([
+      ['sin restricción', { kind: 'unrestricted' }],
+      ['con una empresa ajena', only('e-9')],
+      ['con una propia y una ajena', only('e-1', 'e-9')],
+      ['restringida sin empresas', only()],
+      ['sin companyAccess', undefined],
+      [
+        'sin restricción, pero con lista',
+        { ...only('e-1'), kind: 'unrestricted' },
+      ],
+    ])('no asigna ni revoca a una membresía %s', (_label, access) => {
+      expect(both(by, access)).toEqual([
+        'company_not_held',
+        'company_not_held',
+      ]);
+    });
+
+    it.each<[string, unknown]>([
+      ['sin restricción', { kind: 'unrestricted' }],
+      ['restringida', only('e-9')],
+      ['restringida sin empresas', only()],
+    ])(
+      'un actor sin restricción asigna y revoca a una membresía %s',
+      (_label, access) => {
+        expect(both(everywhere, access)).toEqual([ALLOWED, ALLOWED]);
+      },
+    );
+
+    it('tener la empresa no exime de tener los permisos del rol', () => {
+      const to = membership({ companyAccess: only('e-1') });
+      expect(
+        checkRoleAssignment(by, role(['audit:read']), to, catalog),
+      ).toEqual({ reason: 'permission_not_held' });
+    });
+
+    it('no crea roles, ni con permisos propios ni vacíos', () => {
+      for (const permissionKeys of [['roles:read'], []]) {
+        const newRole = { scope: 'tenant', permissionKeys } as const;
+        expect(checkRoleCreation(by, newRole, catalog)).toEqual({
+          reason: 'company_restricted_actor',
+        });
+        expect(checkRoleCreation(everywhere, newRole, catalog)).toBe(ALLOWED);
+      }
+    });
+
+    it('no cambia los permisos de un rol, tampoco para quitarlos', () => {
+      const current = role(['audit:read']);
+      for (const next of [['audit:read', 'roles:read'], ['audit:read'], []]) {
+        expect(checkRolePermissionsChange(by, current, next, catalog)).toEqual({
+          reason: 'company_restricted_actor',
+        });
+        expect(
+          checkRolePermissionsChange(everywhere, current, next, catalog),
+        ).toBe(ALLOWED);
+      }
+    });
+  });
+
   it('deniega un contexto fuera de tipo en todas las operaciones', () => {
     const invalid = actor(['roles:read'], { tenantId: null });
     const denied = { reason: 'invalid_input' };
     const target = role([]);
     expect(checkRoleMutation(invalid, target)).toEqual(denied);
+    expect(checkRoleRevocation(invalid, target, membership())).toEqual(denied);
     expect(
       checkRoleCreation(
         invalid,

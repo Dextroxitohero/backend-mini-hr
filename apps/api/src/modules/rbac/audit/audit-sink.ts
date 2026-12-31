@@ -5,7 +5,8 @@ export type AuditAction =
   | 'role.update'
   | 'role.delete'
   | 'role.permissions.update'
-  | 'role-assignment.create';
+  | 'role-assignment.create'
+  | 'role-assignment.delete';
 
 /**
  * Intento denegado (05-rbac, regla 9). Solo lleva identificadores opacos y el

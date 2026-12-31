@@ -11,6 +11,7 @@ import {
   checkRoleCreation,
   checkRoleMutation,
   checkRolePermissionsChange,
+  checkRoleRevocation,
 } from './domain/role-grant.policy';
 import type {
   GrantDenial,
@@ -93,6 +94,19 @@ export class RoleGrantAuthorizer {
         resourceId: `${membership.membershipId}/${role.id}`,
       },
     );
+  }
+
+  /** No comprueba si es el último administrador (`RBAC_LAST_ADMIN`). */
+  assertCanRevokeRole(
+    actor: AuthorizationContext,
+    role: TargetRole,
+    membership: TargetMembership,
+  ): void {
+    this.enforce(actor, checkRoleRevocation(actor, role, membership), {
+      action: 'role-assignment.delete',
+      resourceType: 'role-assignment',
+      resourceId: `${membership.membershipId}/${role.id}`,
+    });
   }
 
   private enforce(

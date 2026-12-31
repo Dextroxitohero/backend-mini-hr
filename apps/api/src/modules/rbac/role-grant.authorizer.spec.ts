@@ -29,6 +29,13 @@ const MEMBERSHIP = {
   membershipId: 'membresia-b',
   userId: 'usuario-b',
   tenantId: 'tenant-a',
+  companyAccess: { kind: 'unrestricted' },
+} as const;
+const RESTRICTED_ACTOR: AuthorizationContext = {
+  ...ACTOR,
+  scope: 'tenant',
+  tenantId: 'tenant-a',
+  companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
 };
 
 /** Con el `AuditSink` indicado o, sin él, con el de runtime. */
@@ -131,6 +138,49 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         reason: 'scope_mismatch',
       },
     ],
+    [
+      'crear un rol, con un actor restringido a empresas',
+      (grants) =>
+        grants.assertCanCreateRole(RESTRICTED_ACTOR, {
+          scope: 'tenant',
+          permissionKeys: ['roles:read'],
+        }),
+      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      {
+        action: 'role.create',
+        resourceType: 'role',
+        resourceId: null,
+        reason: 'company_restricted_actor',
+      },
+    ],
+    [
+      'asignar un rol fuera de las empresas del actor',
+      (grants) =>
+        grants.assertCanAssignRole(
+          RESTRICTED_ACTOR,
+          { ...ROLE, permissionKeys: ['roles:read'] },
+          MEMBERSHIP,
+        ),
+      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      {
+        action: 'role-assignment.create',
+        resourceType: 'role-assignment',
+        resourceId: 'membresia-b/rol-x',
+        reason: 'company_not_held',
+      },
+    ],
+    [
+      'revocar un rol fuera de las empresas del actor',
+      (grants) =>
+        grants.assertCanRevokeRole(RESTRICTED_ACTOR, ROLE, MEMBERSHIP),
+      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      {
+        action: 'role-assignment.delete',
+        resourceType: 'role-assignment',
+        resourceId: 'membresia-b/rol-x',
+        reason: 'company_not_held',
+      },
+    ],
   ])(
     '%s: lanza el error y audita solo los campos del evento',
     async (_label, attempt, expected, event) => {
@@ -180,6 +230,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     grants.assertCanMutateRole(ACTOR, ROLE, 'role.update');
     grants.assertCanChangePermissions(ACTOR, ROLE, ['audit:read']);
     grants.assertCanAssignRole(ACTOR, own, MEMBERSHIP);
+    grants.assertCanRevokeRole(ACTOR, ROLE, MEMBERSHIP);
     expect(record).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,5 @@
 import {
+  copyCompanyAccess,
   copyStringList,
   hasPermissions,
   isAuthorizationContext,
@@ -6,6 +7,7 @@ import {
 } from '@app/authz';
 import type {
   AuthorizationContext,
+  CompanyAccess,
   PermissionCatalog,
   RoleRecord,
 } from '@app/authz';
@@ -26,6 +28,10 @@ export const DENIAL_CODES = {
   permission_not_held: 'RBAC_PRIVILEGE_ESCALATION',
   platform_role_self_assignment: 'RBAC_PRIVILEGE_ESCALATION',
   platform_role_assignment: 'RBAC_PRIVILEGE_ESCALATION',
+  /** Un actor restringido a empresas no crea roles ni cambia sus permisos. */
+  company_restricted_actor: 'RBAC_PRIVILEGE_ESCALATION',
+  /** La membresía alcanza empresas que el actor no tiene (§11.5). */
+  company_not_held: 'RBAC_PRIVILEGE_ESCALATION',
   scope_mismatch: 'RBAC_SCOPE_MISMATCH',
 } as const satisfies Record<string, RbacErrorCode | 'FORBIDDEN' | 'NOT_FOUND'>;
 
@@ -49,12 +55,13 @@ export type TargetRole = Pick<RoleRecord, 'id' | 'scope' | 'tenantId'>;
 /** `TargetRole` con sus permisos vigentes. */
 export type GrantableRole = TargetRole & Pick<RoleRecord, 'permissionKeys'>;
 
-/** Membresía, leída del repositorio, que recibe un rol. */
+/** Membresía, leída del repositorio, que recibe o pierde un rol. */
 export interface TargetMembership {
   readonly membershipId: string;
   readonly userId: string;
   /** `null` solo en una membresía de plataforma. */
   readonly tenantId: string | null;
+  readonly companyAccess: CompanyAccess;
 }
 
 /*
@@ -74,6 +81,7 @@ export function checkRoleCreation(
 ): GrantDenial | undefined {
   return (
     checkRoleManagement(actor, role.scope) ??
+    checkUnrestricted(actor) ??
     checkContent(actor, [], role.permissionKeys, catalog)
   );
 }
@@ -101,6 +109,7 @@ export function checkRolePermissionsChange(
 ): GrantDenial | undefined {
   return (
     checkRoleMutation(actor, role) ??
+    checkUnrestricted(actor) ??
     checkContent(actor, role.permissionKeys, next, catalog)
   );
 }
@@ -142,9 +151,27 @@ export function checkRoleAssignment(
   if (actor.scope !== 'tenant') return deny('actor_scope_not_allowed');
   // Ninguna asignación de plataforma está habilitada en esta versión (D-9).
   if (platformRole) return deny('platform_role_assignment');
+  if (!coversCompanies(actor, membership)) return deny('company_not_held');
   return holdsAll(actor, keys, catalog)
     ? undefined
     : deny('permission_not_held');
+}
+
+/**
+ * Revocar un rol a una membresía. Quitar permisos no es otorgarlos: el actor no
+ * necesita tener los del rol, pero sí alcanzar las empresas de la membresía.
+ */
+export function checkRoleRevocation(
+  actor: AuthorizationContext,
+  role: TargetRole,
+  membership: TargetMembership,
+): GrantDenial | undefined {
+  const denial = checkRoleMutation(actor, role);
+  if (denial) return denial;
+  if (membership.tenantId !== actor.tenantId) return deny('out_of_scope');
+  return coversCompanies(actor, membership)
+    ? undefined
+    : deny('company_not_held');
 }
 
 const deny = (reason: DenialReason): GrantDenial => ({ reason });
@@ -163,6 +190,34 @@ function checkRoleManagement(
   if (roleScope === 'platform') return deny('platform_role_read_only');
   if (roleScope !== 'tenant') return deny('invalid_input');
   return actor.scope === 'tenant' ? undefined : deny('actor_scope_not_allowed');
+}
+
+/** Los roles valen en todo el tenant: exige un actor sin restricción (D-11). */
+const checkUnrestricted = (
+  actor: AuthorizationContext,
+): GrantDenial | undefined =>
+  actor.companyAccess.kind === 'unrestricted'
+    ? undefined
+    : deny('company_restricted_actor');
+
+/**
+ * `true` si el actor no está restringido o si tiene todas las empresas de la
+ * membresía (contracts/API.md §11.5, D-11). Para un actor restringido, una
+ * membresía sin restricción, sin ninguna empresa o con datos fuera de tipo
+ * queda fuera.
+ */
+function coversCompanies(
+  actor: AuthorizationContext,
+  membership: TargetMembership,
+): boolean {
+  const own = copyCompanyAccess(actor.companyAccess);
+  if (own?.kind === 'unrestricted') return true;
+  const target = copyCompanyAccess(membership.companyAccess);
+  return (
+    own?.kind === 'restricted' &&
+    target?.kind === 'restricted' &&
+    target.companyIds.every((id) => own.companyIds.includes(id))
+  );
 }
 
 /** Valida el conjunto `next` completo y que el actor tenga lo que añade. */
