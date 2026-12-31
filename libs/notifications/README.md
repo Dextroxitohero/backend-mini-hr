@@ -151,6 +151,25 @@ Todo fallo es un `EmailSendError` con `kind`, `code` y, si hubo respuesta, `stat
 
 El mensaje del error es `code: texto fijo`, más el estado HTTP, la cuota, el campo no válido, el tipo de error o el código del sistema (`ECONNRESET`), pasado por `sanitizeError`. Nunca incluye el texto del proveedor ni el error original: pueden citar al destinatario o la clave.
 
+## Preferencias por tipo de evento (BE-07-006)
+
+`NOTIFICATION_EVENTS` es el catálogo de tipos de evento y la única fuente de cuáles son críticos (`otp` y `password-recovery`). Las rutas están en `apps/api/src/modules/notifications`.
+
+Antes de encolar un mensaje a un usuario:
+
+```ts
+const policy = new NotificationDeliveryPolicy(preferences); // NotificationPreferenceRepository
+if (await policy.isDeliveryAllowed(tenantId, userId, 'welcome', 'email')) {
+  // encolar
+}
+```
+
+- Un tipo crítico se permite siempre y sin leer las preferencias: un OTP sale aunque no estén disponibles.
+- En los demás, sin registro se permite. Si la lectura falla, el error se propaga: quien encola no debe enviar.
+- `tenantId` y `userId` salen del contexto del servidor, nunca de la petición.
+
+Todavía no la llama nadie: la usará BE-07-004. El adaptador de `NotificationPreferenceRepository` debe filtrar por tenant y usuario, y `save` debe guardar todas las combinaciones indicadas o ninguna.
+
 ## Mutaciones
 
 Cada cambio hace fallar al menos un test:

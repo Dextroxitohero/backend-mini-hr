@@ -277,9 +277,11 @@ describe('ApiModule', () => {
         ]);
       });
 
-      it('solo /permissions/effective se conforma con la sesión', () => {
+      it('solo lo propio de quien llama se conforma con la sesión', () => {
         expect(routesWith(routes, 'session')).toEqual([
           'GET /api/v1/permissions/effective',
+          'GET /api/v1/notification-preferences',
+          'PUT /api/v1/notification-preferences',
         ]);
       });
 

@@ -44,3 +44,26 @@ export type {
   FetchLike,
   ResendEmailSenderOptions,
 } from './resend-email-sender';
+// Preferencias por tipo de evento (BE-07-006).
+export {
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_COMBINATIONS,
+  NOTIFICATION_EVENTS,
+  NOTIFICATION_EVENT_TYPES,
+  isCriticalEvent,
+} from './event-catalog';
+export type {
+  NotificationChannel,
+  NotificationCombination,
+  NotificationEventType,
+} from './event-catalog';
+export {
+  NotificationDeliveryPolicy,
+  NotificationPreferenceRepository,
+  resolvePreferences,
+} from './preferences';
+export type {
+  NotificationPreference,
+  NotificationPreferenceRecord,
+  NotificationPreferenceSetting,
+} from './preferences';
