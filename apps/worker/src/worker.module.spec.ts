@@ -4,7 +4,10 @@ import { WorkerLifecycleService } from './worker-lifecycle.service';
 import { WorkerModule } from './worker.module';
 
 // URL sintética: sin colas registradas, BullMQ no abre conexión a Redis.
-const config = { REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0' };
+const config = {
+  NODE_ENV: 'test',
+  REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
+} as const;
 
 describe('WorkerModule', () => {
   beforeAll(() => {

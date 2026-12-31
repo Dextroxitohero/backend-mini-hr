@@ -1,6 +1,7 @@
 import { DynamicModule, Module } from '@nestjs/common';
-import type { WorkerConfig } from '@app/config';
+import type { EmailConfig, WorkerConfig } from '@app/config';
 import { DeadLetterReconcileModule, QueueModule } from '@app/queue';
+import { NotificationsModule } from './notifications/notifications.module';
 import { WorkerLifecycleService } from './worker-lifecycle.service';
 
 /**
@@ -13,12 +14,15 @@ import { WorkerLifecycleService } from './worker-lifecycle.service';
  */
 @Module({})
 export class WorkerModule {
-  static register(config: Pick<WorkerConfig, 'REDIS_URL'>): DynamicModule {
+  static register(
+    config: Pick<WorkerConfig, 'REDIS_URL'> & EmailConfig,
+  ): DynamicModule {
     return {
       module: WorkerModule,
       imports: [
         QueueModule.forRoot({ redisUrl: config.REDIS_URL }),
         DeadLetterReconcileModule.register(),
+        NotificationsModule.register(config),
       ],
       providers: [WorkerLifecycleService],
     };

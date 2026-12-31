@@ -179,6 +179,73 @@ export function secretUrl(options: {
 }
 
 /**
+ * Clave de API de Resend (`re_...`). Opcional en el esquema: si es obligatoria
+ * depende del ambiente (`resolveEmailSettings`). Si se define, su formato se
+ * valida siempre; al ser ASCII sin espacios, es segura como cabecera HTTP.
+ */
+export function resendApiKey(options: {
+  description: string;
+}): FieldSpec<string, false> {
+  return {
+    description: options.description,
+    secret: true,
+    required: false,
+    defaultValue: undefined,
+    parse(raw) {
+      assertNotPlaceholder(raw);
+      if (!/^re_[A-Za-z0-9_-]{20,200}$/.test(raw)) {
+        throw new FieldError('no tiene el formato de una clave de Resend');
+      }
+      return raw;
+    },
+  };
+}
+
+const SENDER_NAME = /^[^\p{C}<>@",;:\\]{1,100}$/u;
+const SENDER_LOCAL_PART = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/;
+const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+function isSenderAddress(address: string): boolean {
+  const parts = address.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  const labels = domain.split('.');
+  return (
+    SENDER_LOCAL_PART.test(local) &&
+    domain.length <= 253 &&
+    labels.length >= 2 &&
+    labels.every((label) => DOMAIN_LABEL.test(label))
+  );
+}
+
+/** Remitente de correo: `usuario@dominio` o `Nombre <usuario@dominio>`. */
+export function emailSender(options: {
+  description: string;
+}): FieldSpec<string, false> {
+  return {
+    description: options.description,
+    secret: false,
+    required: false,
+    defaultValue: undefined,
+    parse(raw) {
+      const open = raw.indexOf('<');
+      const valid =
+        open === -1
+          ? isSenderAddress(raw)
+          : raw.endsWith('>') &&
+            SENDER_NAME.test(raw.slice(0, open).trim()) &&
+            isSenderAddress(raw.slice(open + 1, -1));
+      if (!valid) {
+        throw new FieldError(
+          'debe ser "usuario@dominio" o "Nombre <usuario@dominio>"',
+        );
+      }
+      return raw;
+    },
+  };
+}
+
+/**
  * Zona horaria del proceso. Política de servidores en UTC (spec 01-foundation,
  * regla 5): si `TZ` está definida debe ser UTC. Ausente es válido.
  */

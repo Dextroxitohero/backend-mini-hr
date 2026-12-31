@@ -28,6 +28,8 @@
       "@app/common/*": ["./libs/common/src/*"],
       "@app/config": ["./libs/config/src"],
       "@app/config/*": ["./libs/config/src/*"],
+      "@app/notifications": ["./libs/notifications/src"],
+      "@app/notifications/*": ["./libs/notifications/src/*"],
       "@app/queue": ["./libs/queue/src"],
       "@app/queue/*": ["./libs/queue/src/*"]
     }

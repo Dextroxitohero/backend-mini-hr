@@ -1,0 +1,46 @@
+import { EmailSendError } from './email-send-error';
+
+export interface EmailMessage {
+  /** Una sola dirección, sin nombre. */
+  readonly to: string;
+  readonly subject: string;
+  readonly html: string;
+  readonly text: string;
+  /**
+   * Identifica el mensaje, no el intento: los reintentos repiten la misma clave
+   * y el mismo contenido. 1–256 caracteres ASCII visibles. Viaja al proveedor,
+   * así que no debe contener datos personales.
+   */
+  readonly idempotencyKey: string;
+}
+
+export interface EmailSendResult {
+  readonly providerMessageId: string;
+}
+
+/**
+ * Puerto de envío de correo; también es el token de Nest. Todo fallo se lanza
+ * como `EmailSendError`.
+ */
+export abstract class EmailSender {
+  abstract send(message: EmailMessage): Promise<EmailSendResult>;
+}
+
+const RECIPIENT =
+  /^[^\s\p{C}@<>,;:"()[\]\\]{1,64}@[^\s\p{C}@<>,;:"()[\]\\]{1,253}$/u;
+const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,256}$/;
+const CONTROL = /\p{Cc}/u;
+
+/** Rechaza, antes de llamar al proveedor, lo que ningún reintento arreglaría. */
+export function assertSendable(message: EmailMessage): void {
+  if (!RECIPIENT.test(message.to)) {
+    throw new EmailSendError('invalid_recipient');
+  }
+  if (
+    !IDEMPOTENCY_KEY.test(message.idempotencyKey) ||
+    message.subject.trim() === '' ||
+    CONTROL.test(message.subject)
+  ) {
+    throw new EmailSendError('invalid_message');
+  }
+}

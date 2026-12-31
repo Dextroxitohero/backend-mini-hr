@@ -1,9 +1,11 @@
 // Configuración tipada por ambiente con validación fail-fast (BE-01-002).
 export {
   FieldError,
+  emailSender,
   integer,
   oneOf,
   port,
+  resendApiKey,
   secret,
   secretUrl,
   url,
@@ -22,6 +24,8 @@ export type {
   Env,
   VariableDoc,
 } from './load-config';
+export { resolveEmailSettings } from './email-settings';
+export type { EmailConfig, EmailSettings } from './email-settings';
 export { loadEnvFile } from './env-file';
 export {
   NODE_ENVS,

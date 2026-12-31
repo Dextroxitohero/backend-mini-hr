@@ -61,6 +61,7 @@ class EmailModule {}
 
 describe('WorkerModule: conciliación periódica de la DLQ', () => {
   const root = WorkerModule.register({
+    NODE_ENV: 'test',
     REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
   });
 

@@ -1,4 +1,13 @@
-import { integer, oneOf, port, secretUrl, url, utcTimeZone } from './fields';
+import {
+  emailSender,
+  integer,
+  oneOf,
+  port,
+  resendApiKey,
+  secretUrl,
+  url,
+  utcTimeZone,
+} from './fields';
 import type { ConfigOf } from './load-config';
 
 export const NODE_ENVS = [
@@ -111,6 +120,14 @@ export const workerConfigSchema = {
     default: 8_000,
     description:
       'Tiempo máximo (ms) de cierre del Worker tras la señal de apagado; al vencer se registra un aviso y el proceso termina.',
+  }),
+  RESEND_API_KEY: resendApiKey({
+    description:
+      'Clave de API de Resend. Secreto. Obligatoria en production; en el resto, sin ella no se envía ningún correo (adaptador nulo).',
+  }),
+  EMAIL_FROM: emailSender({
+    description:
+      'Remitente de los correos (usuario@dominio o Nombre <usuario@dominio>). Obligatorio en production y siempre que haya RESEND_API_KEY.',
   }),
 } as const;
 
