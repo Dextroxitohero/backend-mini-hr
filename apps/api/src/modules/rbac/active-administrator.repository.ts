@@ -13,10 +13,15 @@ export interface ExcludedAssignment {
  */
 export abstract class ActiveAdministratorRepository {
   /**
-   * Membresías distintas del tenant que conservan al menos una asignación a un
-   * rol administrador (`isAdministratorRole`). Se excluye solo la pareja
-   * membresía-rol indicada, no el resto de asignaciones de esa membresía ni las
-   * demás asignaciones de ese rol.
+   * Membresías distintas del tenant, sin restricción de empresa, que conservan
+   * al menos una asignación a un rol administrador (`isAdministratorRole`). Se
+   * excluye solo la pareja membresía-rol indicada, no el resto de asignaciones
+   * de esa membresía ni las demás asignaciones de ese rol.
+   *
+   * El adaptador debe filtrar por el alcance de empresa persistido de cada
+   * membresía (C-11 de ADR-009): solo cuenta si es `unrestricted`. Una
+   * restringida no puede gestionar roles (D-11); si el alcance falta o no es
+   * válido, tampoco cuenta.
    */
   abstract countActiveAdministrators(
     tenantId: string,

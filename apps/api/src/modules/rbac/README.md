@@ -36,8 +36,11 @@ Un rol `type: 'system'` no se edita ni elimina, ni cambian sus permisos: `422 RB
 Revocar una asignación no puede dejar al tenant sin administradores: `409 RBAC_LAST_ADMIN`.
 
 - **Rol administrador:** lo define solo `isAdministratorRole` (`domain/administrator-role.ts`): rol de tenant, `system`, activo y con `roles:update`, `role-assignments:create` y `role-assignments:delete`. Es interino (contracts/API.md §11.5).
-- **Recuento:** `ActiveAdministratorRepository.countActiveAdministrators(tenantId, { excludingMembershipId, excludingRoleId })` cuenta las membresías distintas que conservan algún rol administrador. Excluye solo esa pareja membresía-rol: quien tiene dos roles administradores sigue contando si pierde uno.
-- **Estado de la membresía:** los puertos actuales no lo tienen. Cuando exista (04-users), el recuento debe ignorar las membresías que no estén activas.
+- **Recuento:** `ActiveAdministratorRepository.countActiveAdministrators(tenantId, { excludingMembershipId, excludingRoleId })` cuenta las membresías distintas, sin restricción de empresa, que conservan algún rol administrador. Excluye solo esa pareja membresía-rol: quien tiene dos roles administradores sigue contando si pierde uno.
+- **Membresías restringidas a empresas:** no cuentan, porque no pueden gestionar roles (D-11). El adaptador debe filtrar por el alcance de empresa persistido (C-11 de ADR-009).
+  - Si el único otro administrador está restringido, la revocación responde `409`.
+  - Revocar el rol administrador de una membresía restringida se permite sin contar. Si no queda ningún administrador sin restricción, el tenant ya estaba sin administración: esta regla no lo bloquea, porque revocar no lo empeora, ni tampoco lo repara.
+- **Membresías suspendidas o dadas de baja:** los puertos actuales no llevan el estado de la membresía, así que el recuento no puede distinguirlas. Hasta que exista (04-users), una suspendida sin restricción contaría como administradora y permitiría revocar a la última que sí está activa. Entonces el adaptador debe contar solo las activas, y suspender o dar de baja a la última debe aplicar esta misma regla.
 - **Sin adaptador:** en runtime no hay ninguno registrado porque ningún endpoint lo usa. BE-05-006 lo pasa en `state.administrators`, ligado a su transacción, en vez de inyectarlo: así no se puede contar fuera de ella.
 - **Plataforma:** la regla también valdrá allí si se habilita la gestión de sus roles (D-9). Hoy son de solo lectura y revocarlos responde `403` antes de contar.
 
@@ -68,7 +71,7 @@ Aquí no basta con bloquear la asignación que se revoca, porque cada petición 
 - un bloqueo común a todo el tenant, tomado **antes** de contar y mantenido hasta confirmar: la fila del tenant, o todas las asignaciones a roles administradores del tenant con `SELECT … FOR UPDATE` en un orden fijo (por ejemplo, por membresía y rol) para evitar interbloqueos. En `READ COMMITTED`, el recuento va en una consulta posterior a la que obtiene el bloqueo;
 - `SERIALIZABLE`, reintentando la operación completa si hay conflicto.
 
-Lo mismo se aplica a cualquier otra operación que quite administradores, como desactivar un rol de sistema o dar de baja una membresía, cuando existan.
+Lo mismo se aplica a cualquier otra operación que quite administradores, como desactivar un rol de sistema, restringir a empresas una membresía, suspenderla o darla de baja, cuando existan. El alcance de empresa de la membresía también se lee con el bloqueo ya tomado: si se leyera antes, otra petición podría quitarle la restricción y se revocaría sin contar.
 
 ### Actor restringido a empresas
 

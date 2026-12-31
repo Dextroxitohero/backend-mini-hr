@@ -124,8 +124,9 @@ export class RoleGrantAuthorizer {
 
   /**
    * Última comprobación antes de revocar: el tenant conserva algún
-   * administrador activo. Si la asignación ya no existe o el rol no es
-   * administrador, no hay nada que contar.
+   * administrador activo. No se cuenta si la asignación ya no existe, si el rol
+   * no es administrador o si la membresía está restringida a empresas: no
+   * contaba como administradora, así que revocar no quita ninguna.
    *
    * Repite antes `assertCanRevokeRole`: aunque el caso de uso la olvide, nunca
    * se cuenta en un tenant ajeno ni se responde 409 fuera del alcance.
@@ -141,6 +142,9 @@ export class RoleGrantAuthorizer {
     if (!assigned || !isAdministratorRole(role) || actor.tenantId === null) {
       return;
     }
+    // También sin ninguna empresa. Si el alcance falta o es desconocido se
+    // cuenta, que es lo más estricto.
+    if (membership.companyAccess?.kind === 'restricted') return;
     const remaining = await administrators.countActiveAdministrators(
       actor.tenantId,
       {

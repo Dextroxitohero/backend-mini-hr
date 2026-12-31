@@ -1,6 +1,7 @@
 import { createPermissionCatalog } from '@app/authz';
 import type {
   AuthorizationContext,
+  CompanyAccess,
   RoleAssignmentRecord,
   RoleRecord,
 } from '@app/authz';
@@ -47,16 +48,30 @@ const FOREIGN = role('admin-b', { tenantId: 'tenant-b' });
 const READER = role('lector', { permissionKeys: ['roles:read'] });
 const ROLES = [ADMIN, ADMIN_2, INACTIVE, CUSTOM, READER, FOREIGN];
 
-const membership = (membershipId: string, tenantId = 'tenant-a') => ({
+const UNRESTRICTED: CompanyAccess = { kind: 'unrestricted' };
+const RESTRICTED: CompanyAccess = { kind: 'restricted', companyIds: ['e-1'] };
+
+const membership = (
+  membershipId: string,
+  {
+    tenantId = 'tenant-a',
+    companyAccess = UNRESTRICTED,
+  }: { tenantId?: string; companyAccess?: CompanyAccess } = {},
+) => ({
   membershipId,
   userId: `usuario-de-${membershipId}`,
   tenantId,
-  companyAccess: { kind: 'unrestricted' } as const,
+  companyAccess,
 });
+
+/** Asignación con el alcance de empresa de su membresía. */
+type StoredAssignment = RoleAssignmentRecord & {
+  readonly companyAccess: CompanyAccess;
+};
 
 /** Implementación de referencia del puerto; en runtime no hay ninguna. */
 class InMemoryAdministrators extends ActiveAdministratorRepository {
-  constructor(private readonly assignments: readonly RoleAssignmentRecord[]) {
+  constructor(private readonly assignments: readonly StoredAssignment[]) {
     super();
   }
 
@@ -67,6 +82,7 @@ class InMemoryAdministrators extends ActiveAdministratorRepository {
     const administrators = this.assignments.filter(
       (assignment) =>
         assignment.tenantId === tenantId &&
+        assignment.companyAccess.kind === 'unrestricted' &&
         !(
           assignment.membershipId === excludingMembershipId &&
           assignment.roleId === excludingRoleId
@@ -83,15 +99,22 @@ class InMemoryAdministrators extends ActiveAdministratorRepository {
   }
 }
 
-type Assigned = readonly [membershipId: string, role: RoleRecord];
+type Assigned = readonly [
+  membershipId: string,
+  role: RoleRecord,
+  companyAccess?: CompanyAccess,
+];
 
 /** Revoca `target` a `from` con estas asignaciones vigentes. */
 function setup(assigned: readonly Assigned[]) {
-  const assignments = assigned.map(([membershipId, { id, tenantId }]) => ({
-    membershipId,
-    roleId: id,
-    tenantId,
-  }));
+  const assignments = assigned.map(
+    ([membershipId, { id, tenantId }, companyAccess = UNRESTRICTED]) => ({
+      membershipId,
+      roleId: id,
+      tenantId,
+      companyAccess,
+    }),
+  );
   const administrators = new InMemoryAdministrators(assignments);
   const count = jest.spyOn(administrators, 'countActiveAdministrators');
   const record = jest.fn().mockResolvedValue(undefined);
@@ -160,6 +183,10 @@ describe('último administrador activo (BE-05-008)', () => {
     ['otra membresía tiene un rol administrador inactivo', [['m-2', INACTIVE]]],
     ['otra tiene un rol custom con los tres permisos', [['m-2', CUSTOM]]],
     ['solo queda un administrador de otro tenant', [['m-9', FOREIGN]]],
+    [
+      'el otro administrador está restringido a empresas',
+      [['m-2', ADMIN, RESTRICTED]],
+    ],
   ])('409 si %s', async (_label, others) => {
     const { revoke } = setup([['m-1', ADMIN], ...others]);
     expect((await errorOf(revoke(ADMIN))).code).toBe('RBAC_LAST_ADMIN');
@@ -188,6 +215,54 @@ describe('último administrador activo (BE-05-008)', () => {
     },
   );
 
+  describe('membresía restringida a empresas: no cuenta (§11.5, D-11)', () => {
+    const from = membership('m-1', { companyAccess: RESTRICTED });
+
+    it.each<[string, Assigned[]]>([
+      ['si queda un administrador sin restricción', [['m-2', ADMIN_2]]],
+      // El tenant ya estaba sin administración: revocar no lo empeora.
+      ['aunque no quede ninguno sin restricción', []],
+      ['aunque solo quede otra restringida', [['m-2', ADMIN_2, RESTRICTED]]],
+    ])('se le revoca sin contar %s', async (_label, others) => {
+      const { revoke, count, record } = setup([
+        ['m-1', ADMIN, RESTRICTED],
+        ...others,
+      ]);
+      await expect(revoke(ADMIN, from)).resolves.toBeUndefined();
+      expect(count).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('tampoco cuenta si se quedó sin empresas', async () => {
+      const none: CompanyAccess = { kind: 'restricted', companyIds: [] };
+      const { revoke, count } = setup([['m-1', ADMIN, none]]);
+      const empty = membership('m-1', { companyAccess: none });
+      await expect(revoke(ADMIN, empty)).resolves.toBeUndefined();
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('sigue comprobando antes el alcance del actor', async () => {
+      const outside = membership('m-1', {
+        companyAccess: { kind: 'restricted', companyIds: ['e-9'] },
+      });
+      const { revoke } = setup([['m-1', ADMIN, outside.companyAccess]]);
+      const error = await errorOf(revoke(ADMIN, outside, RESTRICTED_ACTOR));
+      expect(error.code).toBe('NOT_FOUND');
+    });
+
+    it.each<[string, unknown]>([
+      ['sin alcance', undefined],
+      ['con un alcance desconocido', { kind: 'otro' }],
+    ])('una membresía %s no se libra del recuento', async (_label, access) => {
+      const companyAccess = access as CompanyAccess;
+      const { revoke } = setup([['m-1', ADMIN]]);
+      const invalid = { ...membership('m-1'), companyAccess };
+      expect((await errorOf(revoke(ADMIN, invalid))).code).toBe(
+        'RBAC_LAST_ADMIN',
+      );
+    });
+  });
+
   it('si la asignación ya no existe, se permite sin contar', async () => {
     // Sin administradores: contar daría 409 en vez del 204 idempotente.
     const { revoke, count, record } = setup([]);
@@ -209,7 +284,7 @@ describe('último administrador activo (BE-05-008)', () => {
     [
       'membresía de otro tenant',
       ADMIN,
-      membership('m-1', 'tenant-b'),
+      membership('m-1', { tenantId: 'tenant-b' }),
       ACTOR,
       'NOT_FOUND',
     ],
