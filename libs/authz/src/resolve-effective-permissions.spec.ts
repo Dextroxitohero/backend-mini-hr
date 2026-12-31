@@ -140,6 +140,21 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
     ]);
   });
 
+  it('roles: no repite un id aunque el puerto devuelva el rol dos veces', () => {
+    const context = resolveEffectivePermissions(
+      TENANT,
+      [
+        role(['roles:read'], { id: 'rol-b' }),
+        role(['audit:read']),
+        role(['roles:read'], { id: 'rol-b' }),
+      ],
+      [assign({ roleId: 'rol-b' }), assign(), assign({ roleId: 'rol-b' })],
+      catalog,
+    );
+    expect(context.roles.map(({ id }) => id)).toEqual(['rol-a', 'rol-b']);
+    expect(context.permissions).toEqual(['audit:read', 'roles:read']);
+  });
+
   describe('alcance de empresa (M-1, L-1)', () => {
     const resolve = (identity: AuthorizationIdentity) =>
       resolveEffectivePermissions(identity, [], [], catalog);

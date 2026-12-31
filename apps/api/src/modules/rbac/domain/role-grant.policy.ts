@@ -1,0 +1,198 @@
+import {
+  copyStringList,
+  hasPermissions,
+  isAuthorizationContext,
+  isId,
+} from '@app/authz';
+import type {
+  AuthorizationContext,
+  PermissionCatalog,
+  RoleRecord,
+} from '@app/authz';
+import type { RbacErrorCode } from './rbac-errors';
+
+/** Código de error con el que se responde a cada motivo de denegación. */
+export const DENIAL_CODES = {
+  /** Contexto o datos que no cumplen su tipo en ejecución. */
+  invalid_input: 'FORBIDDEN',
+  /** Los roles solo se gestionan desde un contexto de tenant. */
+  actor_scope_not_allowed: 'FORBIDDEN',
+  /** Los roles de plataforma son de solo lectura (contracts/API.md §11.4). */
+  platform_role_read_only: 'FORBIDDEN',
+  /** El rol o la membresía son de otro tenant (§5). */
+  out_of_scope: 'NOT_FOUND',
+  unknown_permission: 'RBAC_UNKNOWN_PERMISSION',
+  platform_permission_in_tenant_role: 'RBAC_PRIVILEGE_ESCALATION',
+  permission_not_held: 'RBAC_PRIVILEGE_ESCALATION',
+  platform_role_self_assignment: 'RBAC_PRIVILEGE_ESCALATION',
+  platform_role_assignment: 'RBAC_PRIVILEGE_ESCALATION',
+  scope_mismatch: 'RBAC_SCOPE_MISMATCH',
+} as const satisfies Record<string, RbacErrorCode | 'FORBIDDEN' | 'NOT_FOUND'>;
+
+export type DenialReason = keyof typeof DENIAL_CODES;
+
+export interface GrantDenial {
+  readonly reason: DenialReason;
+  /** Solo con `unknown_permission`: claves fuera del catálogo, sin repetir. */
+  readonly unknownKeys?: readonly string[];
+}
+
+/** Rol que se quiere crear; su tenant es siempre el del actor. */
+export interface NewRole {
+  readonly scope: RoleRecord['scope'];
+  readonly permissionKeys: readonly string[];
+}
+
+/** Rol existente, leído del repositorio, que se quiere modificar. */
+export type TargetRole = Pick<RoleRecord, 'id' | 'scope' | 'tenantId'>;
+
+/** `TargetRole` con sus permisos vigentes. */
+export type GrantableRole = TargetRole & Pick<RoleRecord, 'permissionKeys'>;
+
+/** Membresía, leída del repositorio, que recibe un rol. */
+export interface TargetMembership {
+  readonly membershipId: string;
+  readonly userId: string;
+  /** `null` solo en una membresía de plataforma. */
+  readonly tenantId: string | null;
+}
+
+/*
+ * Reglas 2, 3 y 6 de 05-rbac. Funciones puras: devuelven el motivo por el que
+ * se deniega la operación, o `undefined` si se permite, y no modifican sus
+ * entradas. No sustituyen al permiso de la ruta (`@RequirePermissions`).
+ *
+ * Los casos de uso no las llaman directamente: usan `RoleGrantAuthorizer`, que
+ * lanza el error y audita la denegación.
+ */
+
+/** Crear un rol: todas sus claves cuentan como añadidas. */
+export function checkRoleCreation(
+  actor: AuthorizationContext,
+  role: NewRole,
+  catalog: PermissionCatalog,
+): GrantDenial | undefined {
+  return (
+    checkRoleManagement(actor, role.scope) ??
+    checkContent(actor, [], role.permissionKeys, catalog)
+  );
+}
+
+/** Editar o eliminar un rol, sin cambiar sus permisos. */
+export function checkRoleMutation(
+  actor: AuthorizationContext,
+  role: TargetRole,
+): GrantDenial | undefined {
+  return (
+    checkRoleManagement(actor, role.scope) ??
+    (role.tenantId === actor.tenantId ? undefined : deny('out_of_scope'))
+  );
+}
+
+/**
+ * Sustituir los permisos de un rol por `next`. Conservar o quitar claves que el
+ * actor no tiene no es escalamiento (contracts/API.md §11.4).
+ */
+export function checkRolePermissionsChange(
+  actor: AuthorizationContext,
+  role: GrantableRole,
+  next: readonly string[],
+  catalog: PermissionCatalog,
+): GrantDenial | undefined {
+  return (
+    checkRoleMutation(actor, role) ??
+    checkContent(actor, role.permissionKeys, next, catalog)
+  );
+}
+
+/** Asignar un rol a una membresía, sea la del actor o la de otro usuario. */
+export function checkRoleAssignment(
+  actor: AuthorizationContext,
+  role: GrantableRole,
+  membership: TargetMembership,
+  catalog: PermissionCatalog,
+): GrantDenial | undefined {
+  const keys = copyStringList(role.permissionKeys);
+  if (
+    !isAuthorizationContext(actor) ||
+    !keys ||
+    !isTenantOf(role.scope, role.tenantId) ||
+    !isId(membership.userId) ||
+    !(membership.tenantId === null || isId(membership.tenantId))
+  ) {
+    return deny('invalid_input');
+  }
+
+  const platformRole = role.scope === 'platform';
+  if (platformRole && membership.userId === actor.userId) {
+    return deny('platform_role_self_assignment');
+  }
+  // Antes que el ámbito: de un recurso de otro tenant no se revela nada.
+  const isForeign = (tenantId: string | null) =>
+    tenantId !== null && tenantId !== actor.tenantId;
+  if (
+    actor.scope !== 'platform' &&
+    (isForeign(role.tenantId) || isForeign(membership.tenantId))
+  ) {
+    return deny('out_of_scope');
+  }
+  if (platformRole !== (membership.tenantId === null)) {
+    return deny('scope_mismatch');
+  }
+  if (actor.scope !== 'tenant') return deny('actor_scope_not_allowed');
+  // Ninguna asignación de plataforma está habilitada en esta versión (D-9).
+  if (platformRole) return deny('platform_role_assignment');
+  return holdsAll(actor, keys, catalog)
+    ? undefined
+    : deny('permission_not_held');
+}
+
+const deny = (reason: DenialReason): GrantDenial => ({ reason });
+
+/** `true` si el ámbito es válido y el tenant le corresponde. */
+const isTenantOf = (scope: unknown, tenantId: unknown): boolean =>
+  scope === 'platform'
+    ? tenantId === null
+    : scope === 'tenant' && isId(tenantId);
+
+function checkRoleManagement(
+  actor: AuthorizationContext,
+  roleScope: unknown,
+): GrantDenial | undefined {
+  if (!isAuthorizationContext(actor)) return deny('invalid_input');
+  if (roleScope === 'platform') return deny('platform_role_read_only');
+  if (roleScope !== 'tenant') return deny('invalid_input');
+  return actor.scope === 'tenant' ? undefined : deny('actor_scope_not_allowed');
+}
+
+/** Valida el conjunto `next` completo y que el actor tenga lo que añade. */
+function checkContent(
+  actor: AuthorizationContext,
+  current: readonly string[],
+  next: readonly string[],
+  catalog: PermissionCatalog,
+): GrantDenial | undefined {
+  const currentKeys = copyStringList(current);
+  const nextKeys = copyStringList(next);
+  if (!currentKeys || !nextKeys) return deny('invalid_input');
+
+  const unknownKeys = [...new Set(nextKeys)].filter((key) => !catalog.has(key));
+  if (unknownKeys.length > 0) {
+    return { reason: 'unknown_permission', unknownKeys };
+  }
+  // También si el rol ya la tenía: un rol de tenant nunca puede incluirla.
+  if (nextKeys.some((key) => catalog.get(key)?.scope === 'platform')) {
+    return deny('platform_permission_in_tenant_role');
+  }
+  const added = nextKeys.filter((key) => !currentKeys.includes(key));
+  return holdsAll(actor, added, catalog)
+    ? undefined
+    : deny('permission_not_held');
+}
+
+/** Una lista vacía se cumple: no otorga nada. */
+const holdsAll = (
+  actor: AuthorizationContext,
+  keys: readonly string[],
+  catalog: PermissionCatalog,
+): boolean => keys.length === 0 || hasPermissions(actor, keys, catalog);

@@ -38,7 +38,7 @@ export function assertAuthorizationIdentity(
  * claves que no están en el catálogo y las de un ámbito que no vale en el
  * contexto. Los permisos salen sin duplicados y ordenados por clave.
  *
- * `roles` lleva, ordenados por id, los que aportan al menos un permiso efectivo.
+ * `roles` lleva, ordenados por id y sin repetir, los que aportan al menos un permiso efectivo.
  *
  * Función pura: no modifica las entradas ni confía en que ya vengan filtradas.
  */
@@ -97,9 +97,10 @@ export function resolveEffectivePermissions(
             companyIds: [...new Set(access.companyIds)].sort(),
           }
         : access,
-    roles: contributing
-      .map(({ role }) => role)
-      .sort((a, b) => (a.id < b.id ? -1 : 1)),
+    // Por id: el puerto podría devolver el mismo rol más de una vez.
+    roles: [
+      ...new Map(contributing.map(({ role }) => [role.id, role])).values(),
+    ].sort((a, b) => (a.id < b.id ? -1 : 1)),
     permissions: available.filter((key) => granted.has(key)),
   };
   if (!isAuthorizationContext(context)) throw new AppException('FORBIDDEN');

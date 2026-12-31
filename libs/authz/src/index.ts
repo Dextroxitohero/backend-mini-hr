@@ -20,8 +20,10 @@ export { AuthzModule } from './authz.module';
 export type { AuthzModuleOptions } from './authz.module';
 export {
   CONTEXT_SCOPES,
+  copyStringList,
   hasPermissions,
   isAuthorizationContext,
+  isId,
   permissionScopesIn,
 } from './has-permissions';
 export type { ContextScope } from './has-permissions';

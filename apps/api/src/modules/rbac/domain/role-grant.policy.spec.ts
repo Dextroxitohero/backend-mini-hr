@@ -1,0 +1,341 @@
+import { createPermissionCatalog } from '@app/authz';
+import type { AuthorizationContext } from '@app/authz';
+import {
+  checkRoleAssignment,
+  checkRoleCreation,
+  checkRoleMutation,
+  checkRolePermissionsChange,
+} from './role-grant.policy';
+import type { GrantableRole, TargetMembership } from './role-grant.policy';
+
+const catalog = createPermissionCatalog([
+  [
+    { key: 'widgets:read', scope: 'company', description: 'Sintético' },
+    { key: 'own-widgets:read', scope: 'self', description: 'Sintético' },
+  ],
+]);
+
+const actor = (
+  permissions: string[],
+  overrides: object = {},
+): AuthorizationContext => ({
+  userId: 'usuario-a',
+  scope: 'tenant',
+  tenantId: 'tenant-a',
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
+  permissions,
+  ...overrides,
+});
+const PLATFORM = { scope: 'platform', tenantId: null };
+const platformActor = actor(
+  ['platform-roles:read', 'platform-permissions:read'],
+  PLATFORM,
+);
+
+const role = (
+  permissionKeys: string[],
+  overrides: object = {},
+): GrantableRole => ({
+  id: 'rol-a',
+  scope: 'tenant',
+  tenantId: 'tenant-a',
+  permissionKeys,
+  ...overrides,
+});
+const membership = (
+  overrides: Partial<TargetMembership> = {},
+): TargetMembership => ({
+  membershipId: 'membresia-b',
+  userId: 'usuario-b',
+  tenantId: 'tenant-a',
+  ...overrides,
+});
+const OWN = { membershipId: 'membresia-a', userId: 'usuario-a' };
+
+const ALLOWED = undefined;
+
+describe('política de escalamiento (BE-05-007)', () => {
+  describe('crear un rol', () => {
+    const create = (
+      by: AuthorizationContext,
+      permissionKeys: string[],
+      scope: 'tenant' | 'platform' = 'tenant',
+    ) => checkRoleCreation(by, { scope, permissionKeys }, catalog);
+
+    it.each<[string, string[]]>([
+      ['un subconjunto propio', ['roles:read', 'widgets:read']],
+      ['claves propias repetidas', ['roles:read', 'roles:read']],
+      ['ningún permiso', []],
+    ])('permite %s', (_label, keys) => {
+      const by = actor(['roles:read', 'widgets:read', 'audit:read']);
+      expect(create(by, keys)).toBe(ALLOWED);
+    });
+
+    it('deniega una clave que el actor no tiene', () => {
+      expect(
+        create(actor(['roles:read']), ['roles:read', 'audit:read']),
+      ).toEqual({ reason: 'permission_not_held' });
+    });
+
+    it('deniega un permiso de plataforma, aunque el actor lo declare', () => {
+      const by = actor(['platform-roles:read']);
+      expect(create(by, ['platform-roles:read'])).toEqual({
+        reason: 'platform_permission_in_tenant_role',
+      });
+    });
+
+    it('deniega las claves desconocidas y las lista una vez, antes que el resto', () => {
+      const keys = ['x:read', 'audit:read', 'y:read', 'x:read'];
+      expect(create(actor(['x:read']), keys)).toEqual({
+        reason: 'unknown_permission',
+        unknownKeys: ['x:read', 'y:read'],
+      });
+    });
+
+    it.each([
+      ['plataforma', platformActor],
+      ['tenant', actor([])],
+    ])('deniega un rol de plataforma desde %s', (_label, by) => {
+      expect(create(by, [], 'platform')).toEqual({
+        reason: 'platform_role_read_only',
+      });
+    });
+  });
+
+  describe('cambiar los permisos de un rol', () => {
+    const change = (current: string[], next: string[]) =>
+      checkRolePermissionsChange(
+        actor(['roles:read', 'roles:update']),
+        role(current),
+        next,
+        catalog,
+      );
+
+    it.each<[string, string[], string[]]>([
+      ['conservar una clave no poseída', ['audit:read'], ['audit:read']],
+      ['quitar una clave no poseída', ['audit:read', 'roles:read'], []],
+      [
+        'añadir una propia y conservar una no poseída',
+        ['audit:read'],
+        ['audit:read', 'roles:read'],
+      ],
+    ])('permite %s', (_label, current, next) => {
+      expect(change(current, next)).toBe(ALLOWED);
+    });
+
+    it('deniega añadir una clave que el actor no tiene', () => {
+      expect(change(['roles:read'], ['roles:read', 'audit:read'])).toEqual({
+        reason: 'permission_not_held',
+      });
+    });
+
+    it('valida el conjunto completo, también lo que el rol ya tenía', () => {
+      expect(change(['x:read'], ['x:read'])).toEqual({
+        reason: 'unknown_permission',
+        unknownKeys: ['x:read'],
+      });
+      expect(change(['platform-roles:read'], ['platform-roles:read'])).toEqual({
+        reason: 'platform_permission_in_tenant_role',
+      });
+    });
+
+    it('aplica las reglas de edición del rol', () => {
+      const by = actor(['roles:read']);
+      expect(
+        checkRolePermissionsChange(by, role([], PLATFORM), [], catalog),
+      ).toEqual({ reason: 'platform_role_read_only' });
+    });
+  });
+
+  describe('editar o eliminar un rol', () => {
+    it.each<[string, AuthorizationContext, object, string | undefined]>([
+      ['del propio tenant', actor([]), {}, ALLOWED],
+      ['de otro tenant', actor([]), { tenantId: 'tenant-b' }, 'out_of_scope'],
+      [
+        'de plataforma, desde un tenant',
+        actor([]),
+        PLATFORM,
+        'platform_role_read_only',
+      ],
+      [
+        'de plataforma, desde plataforma',
+        platformActor,
+        PLATFORM,
+        'platform_role_read_only',
+      ],
+      [
+        'de tenant, desde plataforma',
+        platformActor,
+        {},
+        'actor_scope_not_allowed',
+      ],
+      [
+        'de tenant, desde self',
+        actor([], { scope: 'self' }),
+        {},
+        'actor_scope_not_allowed',
+      ],
+      ['de ámbito inválido', actor([]), { scope: 'x' }, 'invalid_input'],
+    ])('%s', (_label, by, overrides, reason) => {
+      expect(checkRoleMutation(by, role([], overrides))?.reason).toBe(reason);
+    });
+  });
+
+  describe('asignar un rol', () => {
+    const assign = (
+      by: AuthorizationContext,
+      target: GrantableRole,
+      to: TargetMembership,
+    ) => checkRoleAssignment(by, target, to, catalog)?.reason;
+    const reader = actor(['roles:read', 'own-widgets:read']);
+
+    it.each<[string, string[], Partial<TargetMembership>]>([
+      ['a otro usuario, con permisos propios', ['roles:read'], {}],
+      ['a otro usuario, sin permisos', [], {}],
+      ['a uno mismo, sin permisos nuevos', ['own-widgets:read'], OWN],
+    ])('permite asignarlo %s', (_label, keys, to) => {
+      expect(assign(reader, role(keys), membership(to))).toBe(ALLOWED);
+    });
+
+    it.each<[string, Partial<TargetMembership>]>([
+      ['a otro usuario', {}],
+      ['a uno mismo', OWN],
+    ])('deniega un rol con permisos no poseídos %s', (_label, to) => {
+      const target = role(['roles:read', 'audit:read']);
+      expect(assign(reader, target, membership(to))).toBe(
+        'permission_not_held',
+      );
+    });
+
+    it('deniega un rol con una clave que ya no está en el catálogo', () => {
+      const by = actor(['x:read']);
+      expect(assign(by, role(['x:read']), membership())).toBe(
+        'permission_not_held',
+      );
+    });
+
+    it.each<[string, AuthorizationContext]>([
+      ['tenant', reader],
+      ['plataforma', platformActor],
+    ])('deniega el desajuste de ámbito en los dos sentidos: %s', (_l, by) => {
+      expect(assign(by, role([], PLATFORM), membership())).toBe(
+        'scope_mismatch',
+      );
+      expect(assign(by, role([]), membership({ tenantId: null }))).toBe(
+        'scope_mismatch',
+      );
+    });
+
+    it.each<[string, AuthorizationContext, string | null]>([
+      ['en su membresía de tenant', reader, 'tenant-a'],
+      ['en una membresía de plataforma', reader, null],
+      ['desde plataforma', platformActor, null],
+    ])(
+      'nadie se autoasigna un rol de plataforma: %s',
+      (_label, by, tenantId) => {
+        const own = membership({ ...OWN, tenantId });
+        expect(assign(by, role([], PLATFORM), own)).toBe(
+          'platform_role_self_assignment',
+        );
+      },
+    );
+
+    it('no se asignan roles de plataforma a otro usuario', () => {
+      const to = membership({ tenantId: null });
+      expect(assign(reader, role([], PLATFORM), to)).toBe(
+        'platform_role_assignment',
+      );
+      expect(assign(platformActor, role([], PLATFORM), to)).toBe(
+        'actor_scope_not_allowed',
+      );
+    });
+
+    it('un contexto self o de plataforma no asigna roles de tenant', () => {
+      const self = actor([], { scope: 'self' });
+      expect(assign(self, role([]), membership())).toBe(
+        'actor_scope_not_allowed',
+      );
+      expect(assign(platformActor, role([]), membership())).toBe(
+        'actor_scope_not_allowed',
+      );
+    });
+
+    it('un rol o una membresía de otro tenant quedan fuera de alcance', () => {
+      const foreign = { tenantId: 'tenant-b' };
+      expect(assign(reader, role([], foreign), membership())).toBe(
+        'out_of_scope',
+      );
+      expect(assign(reader, role([]), membership(foreign))).toBe(
+        'out_of_scope',
+      );
+      // Antes que el desajuste de ámbito, que revelaría que el rol existe.
+      expect(
+        assign(reader, role([], foreign), membership({ tenantId: null })),
+      ).toBe('out_of_scope');
+    });
+
+    it.each<[string, object, object]>([
+      ['rol de tenant sin tenantId', { tenantId: null }, {}],
+      ['rol de plataforma con tenantId', { scope: 'platform' }, {}],
+      ['rol sin lista de permisos', { permissionKeys: undefined }, {}],
+      ['membresía sin usuario', {}, { userId: undefined }],
+      ['membresía sin tenantId', {}, { tenantId: undefined }],
+    ])('deniega datos fuera de tipo: %s', (_label, roleData, to) => {
+      expect(assign(reader, role([], roleData), membership(to))).toBe(
+        'invalid_input',
+      );
+    });
+  });
+
+  it('deniega un contexto fuera de tipo en todas las operaciones', () => {
+    const invalid = actor(['roles:read'], { tenantId: null });
+    const denied = { reason: 'invalid_input' };
+    const target = role([]);
+    expect(checkRoleMutation(invalid, target)).toEqual(denied);
+    expect(
+      checkRoleCreation(
+        invalid,
+        { scope: 'tenant', permissionKeys: [] },
+        catalog,
+      ),
+    ).toEqual(denied);
+    expect(checkRolePermissionsChange(invalid, target, [], catalog)).toEqual(
+      denied,
+    );
+    expect(checkRoleAssignment(invalid, target, membership(), catalog)).toEqual(
+      denied,
+    );
+  });
+
+  it('deniega permissionKeys fuera de tipo', () => {
+    const by = actor(['roles:read']);
+    const next = 'roles:read' as unknown as string[];
+    expect(checkRolePermissionsChange(by, role([]), next, catalog)).toEqual({
+      reason: 'invalid_input',
+    });
+  });
+
+  it('es determinista y no modifica sus entradas', () => {
+    const inputs = {
+      by: actor(['roles:read', 'audit:read']),
+      target: role(['widgets:read', 'audit:read']),
+      next: ['roles:read', 'widgets:read', 'roles:read'],
+      to: membership(),
+    };
+    const before = structuredClone(inputs);
+    const run = () => [
+      checkRolePermissionsChange(
+        inputs.by,
+        inputs.target,
+        inputs.next,
+        catalog,
+      ),
+      checkRoleAssignment(inputs.by, inputs.target, inputs.to, catalog),
+    ];
+    const first = run();
+    expect(first).toEqual([ALLOWED, { reason: 'permission_not_held' }]);
+    expect(run()).toEqual(first);
+    expect(inputs).toEqual(before);
+  });
+});
