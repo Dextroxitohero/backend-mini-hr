@@ -11,7 +11,7 @@ export class LogAuditSink extends AuditSink {
   private readonly logger = new Logger('Audit');
 
   record(event: AuditEvent): Promise<void> {
-    this.logger.warn({
+    const entry = {
       msg: 'audit event',
       actorId: event.actorId,
       action: event.action,
@@ -21,7 +21,9 @@ export class LogAuditSink extends AuditSink {
       requestId: event.requestId,
       outcome: event.outcome,
       reason: event.reason,
-    });
+    };
+    if (event.outcome === 'denied') this.logger.warn(entry);
+    else this.logger.log(entry);
     return Promise.resolve();
   }
 }

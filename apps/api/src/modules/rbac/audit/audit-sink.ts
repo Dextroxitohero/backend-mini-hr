@@ -9,28 +9,38 @@ export type AuditAction =
   | 'role-assignment.delete';
 
 /**
- * Intento denegado (05-rbac, regla 9). Solo lleva identificadores opacos y el
- * motivo: ni claves de permiso, ni nombres, ni datos del cuerpo.
+ * Operación sobre roles (05-rbac, regla 9). Solo lleva identificadores opacos:
+ * ni claves de permiso, ni nombres, ni datos del cuerpo.
  */
-export interface DeniedAuditEvent {
+interface AuditEventBase {
   /** `null` solo si el contexto recibido no era válido. */
   readonly actorId: string | null;
   readonly action: AuditAction;
   readonly resourceType: 'role' | 'role-assignment';
-  /** `null` al crear; en una asignación, `<membershipId>/<roleId>`. */
+  /** `null` si se deniega crear; en una asignación, `<membershipId>/<roleId>`. */
   readonly resourceId: string | null;
   /** Tenant del actor, no el del recurso; `null` en plataforma. */
   readonly tenantId: string | null;
   readonly requestId: string | null;
+}
+
+/** Intento denegado, con su motivo. */
+export interface DeniedAuditEvent extends AuditEventBase {
   readonly outcome: 'denied';
   readonly reason: DenialReason;
 }
 
-export type AuditEvent = DeniedAuditEvent;
+/** Cambio ya guardado. */
+export interface SucceededAuditEvent extends AuditEventBase {
+  readonly outcome: 'succeeded';
+  readonly reason?: undefined;
+}
+
+export type AuditEvent = DeniedAuditEvent | SucceededAuditEvent;
 
 /**
  * Puerto de auditoría hasta que exista 12-audit. El adaptador pone la fecha y
- * el id del evento. Puede fallar: quien lo usa para una denegación la mantiene.
+ * el id del evento. Puede fallar: se usa a través de `recordAudit`.
  */
 export abstract class AuditSink {
   abstract record(event: AuditEvent): Promise<void>;

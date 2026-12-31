@@ -7,7 +7,7 @@ import type { NodeEnv } from '@app/config';
 import { ApiModule } from './api.module';
 import { HealthController } from './health/health.controller';
 import { configureHttpApp } from './http-app';
-import { PermissionsController } from './modules/rbac';
+import { PermissionsController, RolesController } from './modules/rbac';
 import { OPENAPI_JSON_PATH } from './openapi';
 
 const silentLogger: LoggerService = {
@@ -231,6 +231,7 @@ describe('ApiModule', () => {
     expect(moduleRef.get(PermissionsController)).toBeInstanceOf(
       PermissionsController,
     );
+    expect(moduleRef.get(RolesController)).toBeInstanceOf(RolesController);
     await moduleRef.close();
   });
 
@@ -248,9 +249,13 @@ describe('ApiModule', () => {
       it('todas las rutas declaran su acceso', () => {
         // Igualdad exacta: una excepción que ya no exista debe salir de la lista.
         expect(undeclared(routes)).toEqual(routesOutsideNest(nodeEnv));
-        expect(routes).toContainEqual([
+        expect(routesWith(routes, 'permissions')).toEqual([
           'GET /api/v1/permissions',
-          'permissions',
+          'GET /api/v1/roles',
+          'GET /api/v1/roles/:roleId',
+          'POST /api/v1/roles',
+          'PATCH /api/v1/roles/:roleId',
+          'DELETE /api/v1/roles/:roleId',
         ]);
       });
 

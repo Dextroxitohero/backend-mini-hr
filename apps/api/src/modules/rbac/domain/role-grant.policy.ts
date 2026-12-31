@@ -36,6 +36,8 @@ export const DENIAL_CODES = {
   scope_mismatch: 'RBAC_SCOPE_MISMATCH',
   /** La revocación dejaría al tenant sin ningún administrador activo. */
   last_administrator: 'RBAC_LAST_ADMIN',
+  /** El rol que se quiere eliminar tiene asignaciones. */
+  role_in_use: 'RBAC_ROLE_IN_USE',
 } as const satisfies Record<string, RbacErrorCode | 'FORBIDDEN' | 'NOT_FOUND'>;
 
 export type DenialReason = keyof typeof DENIAL_CODES;
@@ -179,6 +181,10 @@ export const checkAdministratorRemains = (
   remaining: number,
 ): GrantDenial | undefined =>
   remaining >= 1 ? undefined : deny('last_administrator');
+
+/** Eliminar un rol exige saber que no tiene asignaciones; si no, deniega. */
+export const checkRoleNotInUse = (inUse: boolean): GrantDenial | undefined =>
+  inUse === false ? undefined : deny('role_in_use');
 
 const deny = (reason: DenialReason): GrantDenial => ({ reason });
 

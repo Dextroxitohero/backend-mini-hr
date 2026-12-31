@@ -1,5 +1,42 @@
 # 05-rbac (API)
 
+## Roles: `/api/v1/roles`
+
+`GET` y `POST /roles`, y `GET`, `PATCH` y `DELETE /roles/{roleId}` (contracts/API.md §11.2), en `roles/`. Cada ruta valida la entrada (`role-input.ts`) y llama a un caso de uso, que usa los puertos de `role.repository.ts`.
+
+**En runtime, una petición con sesión y permiso responde `503 SERVICE_UNAVAILABLE`** hasta que haya persistencia (ADR-009). Hoy ninguna llega ahí: sin auth (ADR-004), el guard responde antes `401`.
+
+`RbacModule` registra `UnavailableRoleStore` en `RoleRepository` y `RoleUsageRepository`. El adaptador en memoria está dentro de `roles.controller.spec.ts`. Lo que se decide sin leer nada (`401`, `403`, `400` y el `422` de `POST`) responde igual que con persistencia.
+
+### Orden de las comprobaciones
+
+| Paso | Respuesta                                                                                        |
+| ---- | ------------------------------------------------------------------------------------------------ |
+| 1    | Permiso de la ruta: `401` o `403`. Un contexto de plataforma solo puede leer                     |
+| 2    | Entrada inválida: `400 VALIDATION_FAILED`, con todos los campos. No depende de que el rol exista |
+| 3    | El rol no existe o es de otro tenant: `404`, también con un actor restringido a empresas         |
+| 4    | `RoleGrantAuthorizer`: `422`, primero si es un rol de sistema                                    |
+| 5    | `409`: nombre repetido (`CONFLICT`) o rol con asignaciones (`RBAC_ROLE_IN_USE`)                  |
+
+### Tenant
+
+Los puertos exigen el tenant y filtran por él. La segunda barrera, por si un adaptador no lo hace, es `assertSameTenant` en las lecturas (en la lista, un solo rol ajeno anula la respuesta) y `assertCanMutateRole` al editar o eliminar, que responde el mismo `404` y además lo audita.
+
+### Nombre único
+
+Se compara con `roleNameKey` (`domain/role-name.ts`): sin espacios en los extremos, sin distinguir mayúsculas y con Unicode en forma NFC. Los acentos sí distinguen. Cuentan todos los roles del tenant, también los de sistema.
+
+El caso de uso no comprueba el nombre antes de escribir, porque otra petición podría usarlo en medio. El adaptador recibe `nameKey` ya calculada y devuelve `name_taken`; en PostgreSQL, con un índice único por tenant y `nameKey`. Del mismo modo, `delete` devuelve `in_use` si el rol se asignó después de consultar `hasAssignments`.
+
+### Detalles que el contrato no fija
+
+- `issue` añadidos a los de §11.4: `unknown_field` (campo que no se admite), `invalid_type` en `body` (falta el cuerpo o no es un objeto), `out_of_range` en `limit`, e `invalid` en `sort`, `type` y `cursor`.
+- Sin `sort`, la lista va por `name`. Un cursor solo vale con el `sort` con el que se obtuvo.
+- Los parámetros de consulta desconocidos se ignoran; los campos desconocidos del cuerpo se rechazan.
+- Un `PATCH` con `{}` pasa por las mismas comprobaciones y devuelve el rol sin guardar ni auditar nada.
+- `description` no aparece en la respuesta si el rol no tiene.
+- Un rol asignado solo a membresías suspendidas también está en uso.
+
 ## Gestionar roles sin escalar privilegios ni perder administradores
 
 Todo caso de uso que cree, edite o elimine un rol, cambie sus permisos, lo asigne o lo revoque llama a `RoleGrantAuthorizer` antes de escribir. También protege los roles de sistema y al último administrador:
@@ -16,6 +53,7 @@ No llames a `AccessPolicy.assertCanAccess` con un rol. Los roles no llevan `comp
 | ------------------------------------------------------------------ | ----------------------------------------- |
 | `assertCanCreateRole(actor, newRole)`                              | Crear un rol con sus permisos             |
 | `assertCanMutateRole(actor, role, action)`                         | Editar o eliminar, sin cambiar permisos   |
+| `assertRoleNotInUse(actor, role, inUse)`                           | Eliminar: el rol no tiene asignaciones    |
 | `assertCanChangePermissions(actor, role, next)`                    | Sustituir los permisos por `next`         |
 | `assertCanAssignRole(actor, role, membership)`                     | Asignar el rol, también a uno mismo       |
 | `assertCanRevokeRole(actor, role, membership)`                     | Revocar el rol                            |
@@ -101,17 +139,19 @@ Los códigos `RBAC_*` se definen solo en `domain/rbac-errors.ts` y se lanzan con
 
 ## Auditoría
 
-`AuditSink` es el puerto de auditoría hasta que exista 12-audit. En runtime es `LogAuditSink`, que escribe una línea en el log estructurado. Cada denegación registra quién, qué, sobre qué recurso y el motivo, sin claves de permiso.
+`AuditSink` es el puerto de auditoría hasta que exista 12-audit. En runtime es `LogAuditSink`, que escribe una línea en el log estructurado. Cada evento registra quién, qué y sobre qué recurso, sin claves de permiso ni nombres. `outcome` es `succeeded` en un cambio ya guardado y `denied` en un intento denegado, que lleva además el motivo (`reason`).
 
-| `action`                  | `resourceType`    | `resourceId`              |
-| ------------------------- | ----------------- | ------------------------- |
-| `role.create`             | `role`            | `null`                    |
-| `role.update`             | `role`            | `<roleId>`                |
-| `role.delete`             | `role`            | `<roleId>`                |
-| `role.permissions.update` | `role`            | `<roleId>`                |
-| `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>` |
-| `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>` |
+| `action`                  | `resourceType`    | `resourceId`                       |
+| ------------------------- | ----------------- | ---------------------------------- |
+| `role.create`             | `role`            | `<roleId>`, o `null` si se deniega |
+| `role.update`             | `role`            | `<roleId>`                         |
+| `role.delete`             | `role`            | `<roleId>`                         |
+| `role.permissions.update` | `role`            | `<roleId>`                         |
+| `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>`          |
+| `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>`          |
 
 Estos nombres pueden cambiar en 12-audit, que los unificará con los del frontend (D-12).
 
-El registro no se espera. Si falla, se anota en el log y la operación sigue denegada.
+No se auditan las lecturas, un `404` porque el repositorio no encontró el rol, los errores de validación, un nombre repetido ni un `403` del guard.
+
+Se registra con `recordAudit`, que no espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; 12-audit debe guardarlo en la misma transacción.

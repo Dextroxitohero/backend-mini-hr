@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { PermissionCatalog, isAuthorizationContext } from '@app/authz';
+import { Injectable } from '@nestjs/common';
+import { PermissionCatalog } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
-import { AppException, RequestContext } from '@app/common';
+import { AppException } from '@app/common';
 import type { ActiveAdministratorRepository } from './active-administrator.repository';
 import { AuditSink } from './audit/audit-sink';
-import type { DeniedAuditEvent } from './audit/audit-sink';
+import { recordAudit } from './audit/record-audit';
+import type { AuditAttempt } from './audit/record-audit';
 import { isAdministratorRole } from './domain/administrator-role';
 import type { AdministratorCandidate } from './domain/administrator-role';
 import { rbacException } from './domain/rbac-errors';
@@ -14,6 +15,7 @@ import {
   checkRoleAssignment,
   checkRoleCreation,
   checkRoleMutation,
+  checkRoleNotInUse,
   checkRolePermissionsChange,
   checkRoleRevocation,
 } from './domain/role-grant.policy';
@@ -33,8 +35,6 @@ export interface RevocationState {
   readonly administrators: ActiveAdministratorRepository;
 }
 
-type Attempt = Pick<DeniedAuditEvent, 'action' | 'resourceType' | 'resourceId'>;
-
 /**
  * Aplica las reglas 4, 5 y 6 de 05-rbac en los casos de uso: si deniega, audita
  * el intento y lanza el error del contrato.
@@ -48,8 +48,6 @@ type Attempt = Pick<DeniedAuditEvent, 'action' | 'resourceType' | 'resourceId'>;
  */
 @Injectable()
 export class RoleGrantAuthorizer {
-  private readonly logger = new Logger(RoleGrantAuthorizer.name);
-
   constructor(
     private readonly catalog: PermissionCatalog,
     private readonly audit: AuditSink,
@@ -71,6 +69,22 @@ export class RoleGrantAuthorizer {
   ): void {
     this.enforce(actor, checkRoleMutation(actor, role), {
       action,
+      resourceType: 'role',
+      resourceId: role.id,
+    });
+  }
+
+  /**
+   * Última comprobación antes de eliminar, después de `assertCanMutateRole`.
+   * `inUse` es si el rol tiene asignaciones.
+   */
+  assertRoleNotInUse(
+    actor: AuthorizationContext,
+    role: TargetRole,
+    inUse: boolean,
+  ): void {
+    this.enforce(actor, checkRoleNotInUse(inUse), {
+      action: 'role.delete',
       resourceType: 'role',
       resourceId: role.id,
     });
@@ -162,48 +176,18 @@ export class RoleGrantAuthorizer {
   private enforce(
     actor: AuthorizationContext,
     denial: GrantDenial | undefined,
-    attempt: Attempt,
+    attempt: AuditAttempt,
   ): void {
     if (!denial) return;
-    const known = isAuthorizationContext(actor);
-    this.recordDenial({
-      ...attempt,
-      actorId: known ? actor.userId : null,
-      tenantId: known ? actor.tenantId : null,
-      requestId: RequestContext.requestId() ?? null,
-      outcome: 'denied',
-      reason: denial.reason,
-    });
+    recordAudit(this.audit, actor, attempt, denial.reason);
     throw toException(denial);
-  }
-
-  /** No espera ni lanza: la denegación no depende de la auditoría. */
-  private recordDenial(event: DeniedAuditEvent): void {
-    const onFailure = (error: unknown): void => {
-      try {
-        // Sin el mensaje del error: podría llevar datos del adaptador.
-        this.logger.error({
-          msg: 'audit sink failed',
-          action: event.action,
-          reason: event.reason,
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      } catch {
-        // Sin log disponible, la denegación sigue adelante.
-      }
-    };
-    try {
-      this.audit.record(event).catch(onFailure);
-    } catch (error) {
-      onFailure(error);
-    }
   }
 }
 
 const revocationOf = (
   role: TargetRole,
   membership: TargetMembership,
-): Attempt => ({
+): AuditAttempt => ({
   action: 'role-assignment.delete',
   resourceType: 'role-assignment',
   resourceId: `${membership.membershipId}/${role.id}`,
