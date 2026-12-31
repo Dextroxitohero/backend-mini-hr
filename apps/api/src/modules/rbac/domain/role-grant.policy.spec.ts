@@ -1,6 +1,7 @@
 import { createPermissionCatalog } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
 import {
+  checkAdministratorRemains,
   checkRoleAssignment,
   checkRoleCreation,
   checkRoleMutation,
@@ -41,6 +42,7 @@ const role = (
   id: 'rol-a',
   scope: 'tenant',
   tenantId: 'tenant-a',
+  type: 'custom',
   permissionKeys,
   ...overrides,
 });
@@ -57,7 +59,7 @@ const OWN = { membershipId: 'membresia-a', userId: 'usuario-a' };
 
 const ALLOWED = undefined;
 
-describe('política de escalamiento (BE-05-007)', () => {
+describe('política de roles (BE-05-007 y BE-05-008)', () => {
   describe('crear un rol', () => {
     const create = (
       by: AuthorizationContext,
@@ -179,9 +181,92 @@ describe('política de escalamiento (BE-05-007)', () => {
         'actor_scope_not_allowed',
       ],
       ['de ámbito inválido', actor([]), { scope: 'x' }, 'invalid_input'],
+      ['de tipo inválido', actor([]), { type: undefined }, 'invalid_input'],
     ])('%s', (_label, by, overrides, reason) => {
       expect(checkRoleMutation(by, role([], overrides))?.reason).toBe(reason);
     });
+  });
+
+  describe('roles de sistema (BE-05-008)', () => {
+    const SYSTEM = { type: 'system' };
+    const everything = actor(['roles:update', 'roles:delete', 'audit:read']);
+    const restricted = actor(['roles:update'], {
+      companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
+    });
+    /** [editar o eliminar, cambiar permisos]: siempre el mismo resultado. */
+    const both = (
+      by: AuthorizationContext,
+      overrides: object,
+      next: string[] = [],
+    ) => {
+      const target = role(['audit:read'], overrides);
+      return [
+        checkRoleMutation(by, target)?.reason,
+        checkRolePermissionsChange(by, target, next, catalog)?.reason,
+      ];
+    };
+    const IMMUTABLE = ['system_role_immutable', 'system_role_immutable'];
+
+    it('no se modifican, aunque el actor tenga todos los permisos', () => {
+      expect(both(everything, SYSTEM)).toEqual(IMMUTABLE);
+      // Tampoco si el conjunto de permisos no cambia.
+      expect(both(everything, SYSTEM, ['audit:read'])).toEqual(IMMUTABLE);
+      expect(both(everything, { type: 'custom' })).toEqual([ALLOWED, ALLOWED]);
+    });
+
+    it.each<[string, AuthorizationContext, string[]]>([
+      ['un actor restringido a empresas', restricted, []],
+      ['una clave no poseída', actor([]), ['roles:read']],
+      ['una clave desconocida', actor([]), ['x:read']],
+      ['una clave de plataforma', actor([]), ['platform-roles:read']],
+    ])('se comprueba antes que %s', (_label, by, next) => {
+      expect(both(by, SYSTEM, next)).toEqual(IMMUTABLE);
+    });
+
+    const FOREIGN = { tenantId: 'tenant-b' };
+    it.each<[string, AuthorizationContext, object, string]>([
+      ['de otro tenant', everything, { ...SYSTEM, ...FOREIGN }, 'out_of_scope'],
+      [
+        'de otro tenant, con un actor restringido',
+        restricted,
+        { ...SYSTEM, ...FOREIGN },
+        'out_of_scope',
+      ],
+      [
+        'custom de otro tenant, con un actor restringido',
+        restricted,
+        FOREIGN,
+        'out_of_scope',
+      ],
+      [
+        'de plataforma',
+        everything,
+        { ...SYSTEM, ...PLATFORM },
+        'platform_role_read_only',
+      ],
+    ])('tenant y plataforma van antes: rol %s', (_label, by, data, reason) => {
+      expect(both(by, data)).toEqual([reason, reason]);
+    });
+
+    it('sí se asignan y se revocan', () => {
+      const target = role(['audit:read'], SYSTEM);
+      const to = membership();
+      expect(checkRoleAssignment(everything, target, to, catalog)).toBe(
+        ALLOWED,
+      );
+      expect(checkRoleRevocation(everything, target, to)).toBe(ALLOWED);
+    });
+  });
+
+  it.each<[unknown, string | undefined]>([
+    [2, ALLOWED],
+    [1, ALLOWED],
+    [0, 'last_administrator'],
+    [-1, 'last_administrator'],
+    [NaN, 'last_administrator'],
+    [undefined, 'last_administrator'],
+  ])('con %s administradores restantes: %s', (remaining, reason) => {
+    expect(checkAdministratorRemains(remaining as number)?.reason).toBe(reason);
   });
 
   describe('asignar un rol', () => {

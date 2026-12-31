@@ -27,8 +27,10 @@ const ROLE = {
   id: 'rol-x',
   scope: 'tenant',
   tenantId: 'tenant-a',
+  type: 'custom',
   permissionKeys: ['audit:read'],
 } as const;
+const SYSTEM_ROLE = { ...ROLE, type: 'system' } as const;
 const PLATFORM_ROLE = { ...ROLE, scope: 'platform', tenantId: null } as const;
 const MEMBERSHIP = {
   membershipId: 'membresia-b',
@@ -42,6 +44,13 @@ const RESTRICTED_ACTOR: AuthorizationContext = {
   tenantId: 'tenant-a',
   companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
 };
+
+type AttemptCase = [
+  string,
+  (grants: RoleGrantAuthorizer) => void,
+  { status: number; code: string },
+  Partial<AuditEvent>,
+];
 
 /** Con el `AuditSink` indicado o, sin él, con el de runtime. */
 async function authorizer(record?: AuditSink['record']) {
@@ -69,14 +78,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it.each<
-    [
-      string,
-      (grants: RoleGrantAuthorizer) => void,
-      { status: number; code: string },
-      Partial<AuditEvent>,
-    ]
-  >([
+  it.each<AttemptCase>([
     [
       'crear un rol con una clave no poseída',
       (grants) => grants.assertCanCreateRole(ACTOR, ROLE),
@@ -122,6 +124,44 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         grants.assertCanMutateRole(
           ACTOR,
           { ...ROLE, tenantId: 'tenant-b' },
+          'role.delete',
+        ),
+      { status: 404, code: 'NOT_FOUND' },
+      {
+        action: 'role.delete',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'out_of_scope',
+      },
+    ],
+    ...(['role.update', 'role.delete'] as const).map((action): AttemptCase => [
+      `${action} sobre un rol de sistema`,
+      (grants) => grants.assertCanMutateRole(ACTOR, SYSTEM_ROLE, action),
+      { status: 422, code: 'RBAC_SYSTEM_ROLE_IMMUTABLE' },
+      {
+        action,
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'system_role_immutable',
+      },
+    ]),
+    [
+      'cambiar los permisos de un rol de sistema',
+      (grants) => grants.assertCanChangePermissions(ACTOR, SYSTEM_ROLE, []),
+      { status: 422, code: 'RBAC_SYSTEM_ROLE_IMMUTABLE' },
+      {
+        action: 'role.permissions.update',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'system_role_immutable',
+      },
+    ],
+    [
+      'eliminar un rol de sistema de otro tenant',
+      (grants) =>
+        grants.assertCanMutateRole(
+          ACTOR,
+          { ...SYSTEM_ROLE, tenantId: 'tenant-b' },
           'role.delete',
         ),
       { status: 404, code: 'NOT_FOUND' },

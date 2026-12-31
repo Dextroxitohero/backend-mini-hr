@@ -23,6 +23,8 @@ export const DENIAL_CODES = {
   platform_role_read_only: 'FORBIDDEN',
   /** El rol o la membresía son de otro tenant (§5). */
   out_of_scope: 'NOT_FOUND',
+  /** Un rol de sistema no se toca, tenga o no el actor sus permisos. */
+  system_role_immutable: 'RBAC_SYSTEM_ROLE_IMMUTABLE',
   unknown_permission: 'RBAC_UNKNOWN_PERMISSION',
   platform_permission_in_tenant_role: 'RBAC_PRIVILEGE_ESCALATION',
   permission_not_held: 'RBAC_PRIVILEGE_ESCALATION',
@@ -32,6 +34,8 @@ export const DENIAL_CODES = {
   /** Membresía fuera de las empresas del actor: no se revela (§11.5). */
   company_not_held: 'NOT_FOUND',
   scope_mismatch: 'RBAC_SCOPE_MISMATCH',
+  /** La revocación dejaría al tenant sin ningún administrador activo. */
+  last_administrator: 'RBAC_LAST_ADMIN',
 } as const satisfies Record<string, RbacErrorCode | 'FORBIDDEN' | 'NOT_FOUND'>;
 
 export type DenialReason = keyof typeof DENIAL_CODES;
@@ -49,7 +53,7 @@ export interface NewRole {
 }
 
 /** Rol existente, leído del repositorio, que se quiere modificar. */
-export type TargetRole = Pick<RoleRecord, 'id' | 'scope' | 'tenantId'>;
+export type TargetRole = Pick<RoleRecord, 'id' | 'scope' | 'tenantId' | 'type'>;
 
 /** `TargetRole` con sus permisos vigentes. */
 export type GrantableRole = TargetRole & Pick<RoleRecord, 'permissionKeys'>;
@@ -64,7 +68,7 @@ export interface TargetMembership {
 }
 
 /*
- * Reglas 2, 3 y 6 de 05-rbac. Funciones puras: devuelven el motivo por el que
+ * Reglas 2 a 6 de 05-rbac. Funciones puras: devuelven el motivo por el que
  * se deniega la operación, o `undefined` si se permite, y no modifican sus
  * entradas. No sustituyen al permiso de la ruta (`@RequirePermissions`).
  *
@@ -90,7 +94,11 @@ export function checkRoleMutation(
   actor: AuthorizationContext,
   role: TargetRole,
 ): GrantDenial | undefined {
-  return checkTenantRole(actor, role) ?? checkUnrestricted(actor);
+  return (
+    checkTenantRole(actor, role) ??
+    checkCustomRole(role) ??
+    checkUnrestricted(actor)
+  );
 }
 
 /**
@@ -163,6 +171,15 @@ export function checkRoleRevocation(
   );
 }
 
+/**
+ * `remaining`: administradores activos que quedarían en el tenant después de
+ * revocar. Un recuento que no sea un número válido también deniega.
+ */
+export const checkAdministratorRemains = (
+  remaining: number,
+): GrantDenial | undefined =>
+  remaining >= 1 ? undefined : deny('last_administrator');
+
 const deny = (reason: DenialReason): GrantDenial => ({ reason });
 
 /** `true` si el ámbito es válido y el tenant le corresponde. */
@@ -188,6 +205,14 @@ const checkTenantRole = (
 ): GrantDenial | undefined =>
   checkRoleManagement(actor, role.scope) ??
   (role.tenantId === actor.tenantId ? undefined : deny('out_of_scope'));
+
+/** Solo se modifican los roles `custom` (regla 4). */
+function checkCustomRole(role: TargetRole): GrantDenial | undefined {
+  if (role.type === 'custom') return undefined;
+  return deny(
+    role.type === 'system' ? 'system_role_immutable' : 'invalid_input',
+  );
+}
 
 /** Los roles valen en todo el tenant: exige un actor sin restricción (D-11). */
 const checkUnrestricted = (

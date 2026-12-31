@@ -2,11 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PermissionCatalog, isAuthorizationContext } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException, RequestContext } from '@app/common';
+import type { ActiveAdministratorRepository } from './active-administrator.repository';
 import { AuditSink } from './audit/audit-sink';
 import type { DeniedAuditEvent } from './audit/audit-sink';
+import { isAdministratorRole } from './domain/administrator-role';
+import type { AdministratorCandidate } from './domain/administrator-role';
 import { rbacException } from './domain/rbac-errors';
 import {
   DENIAL_CODES,
+  checkAdministratorRemains,
   checkRoleAssignment,
   checkRoleCreation,
   checkRoleMutation,
@@ -21,14 +25,23 @@ import type {
   TargetRole,
 } from './domain/role-grant.policy';
 
+/** Datos leídos en la misma transacción que revoca. */
+export interface RevocationState {
+  /** `false` si la asignación ya no existe: no queda nada que revocar. */
+  readonly assigned: boolean;
+  /** Ligado a esa transacción; ver «Concurrencia» en el README. */
+  readonly administrators: ActiveAdministratorRepository;
+}
+
 type Attempt = Pick<DeniedAuditEvent, 'action' | 'resourceType' | 'resourceId'>;
 
 /**
- * Aplica la política de escalamiento (05-rbac, regla 6) en los casos de uso:
- * si deniega, audita el intento y lanza el error del contrato.
+ * Aplica las reglas 4, 5 y 6 de 05-rbac en los casos de uso: si deniega, audita
+ * el intento y lanza el error del contrato.
  *
  * Los métodos son síncronos a propósito: olvidar un `await` no puede saltarse
- * la comprobación, y un `AuditSink` lento o caído no retiene la respuesta.
+ * la comprobación, y un `AuditSink` lento o caído no retiene la respuesta. La
+ * excepción es `assertAdministratorRemains`, que tiene que leer.
  *
  * El rol y la membresía se leen siempre del repositorio, nunca del cuerpo de
  * la petición.
@@ -96,17 +109,50 @@ export class RoleGrantAuthorizer {
     );
   }
 
-  /** No comprueba si es el último administrador (`RBAC_LAST_ADMIN`). */
+  /** El último administrador lo comprueba `assertAdministratorRemains`. */
   assertCanRevokeRole(
     actor: AuthorizationContext,
     role: TargetRole,
     membership: TargetMembership,
   ): void {
-    this.enforce(actor, checkRoleRevocation(actor, role, membership), {
-      action: 'role-assignment.delete',
-      resourceType: 'role-assignment',
-      resourceId: `${membership.membershipId}/${role.id}`,
-    });
+    this.enforce(
+      actor,
+      checkRoleRevocation(actor, role, membership),
+      revocationOf(role, membership),
+    );
+  }
+
+  /**
+   * Última comprobación antes de revocar: el tenant conserva algún
+   * administrador activo. Si la asignación ya no existe o el rol no es
+   * administrador, no hay nada que contar.
+   *
+   * Repite antes `assertCanRevokeRole`: aunque el caso de uso la olvide, nunca
+   * se cuenta en un tenant ajeno ni se responde 409 fuera del alcance.
+   */
+  async assertAdministratorRemains(
+    actor: AuthorizationContext,
+    role: TargetRole & AdministratorCandidate,
+    membership: TargetMembership,
+    { assigned, administrators }: RevocationState,
+  ): Promise<void> {
+    this.assertCanRevokeRole(actor, role, membership);
+    // `null` ya está descartado: solo se revoca desde un contexto de tenant.
+    if (!assigned || !isAdministratorRole(role) || actor.tenantId === null) {
+      return;
+    }
+    const remaining = await administrators.countActiveAdministrators(
+      actor.tenantId,
+      {
+        excludingMembershipId: membership.membershipId,
+        excludingRoleId: role.id,
+      },
+    );
+    this.enforce(
+      actor,
+      checkAdministratorRemains(remaining),
+      revocationOf(role, membership),
+    );
   }
 
   private enforce(
@@ -149,6 +195,15 @@ export class RoleGrantAuthorizer {
     }
   }
 }
+
+const revocationOf = (
+  role: TargetRole,
+  membership: TargetMembership,
+): Attempt => ({
+  action: 'role-assignment.delete',
+  resourceType: 'role-assignment',
+  resourceId: `${membership.membershipId}/${role.id}`,
+});
 
 function toException({ reason, unknownKeys }: GrantDenial): AppException {
   const code = DENIAL_CODES[reason];
