@@ -56,6 +56,9 @@ export interface RoleListQuery {
  * antes: entre una lectura y la escritura, otra petición puede usar el nombre o
  * asignar el rol. En PostgreSQL lo dan un índice único por tenant y `nameKey`, y
  * una FK `RESTRICT` desde las asignaciones.
+ *
+ * `update` y `delete` respetan además el bloqueo de `RoleGrantTransactions`: no
+ * cambian ni eliminan un rol mientras una de esas transacciones lo usa.
  */
 export abstract class RoleRepository {
   abstract findById(

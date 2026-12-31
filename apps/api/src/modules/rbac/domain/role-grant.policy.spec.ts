@@ -148,7 +148,7 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
       const by = actor(['roles:read']);
       expect(
         checkRolePermissionsChange(by, role([], PLATFORM), [], catalog),
-      ).toEqual({ reason: 'platform_role_read_only' });
+      ).toEqual({ reason: 'out_of_scope' });
     });
   });
 
@@ -157,10 +157,10 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
       ['del propio tenant', actor([]), {}, ALLOWED],
       ['de otro tenant', actor([]), { tenantId: 'tenant-b' }, 'out_of_scope'],
       [
-        'de plataforma, desde un tenant',
+        'de plataforma, desde un tenant: no se revela',
         actor([]),
         PLATFORM,
-        'platform_role_read_only',
+        'out_of_scope',
       ],
       [
         'de plataforma, desde plataforma',
@@ -168,12 +168,7 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
         PLATFORM,
         'platform_role_read_only',
       ],
-      [
-        'de tenant, desde plataforma',
-        platformActor,
-        {},
-        'actor_scope_not_allowed',
-      ],
+      ['de tenant, desde plataforma', platformActor, {}, 'out_of_scope'],
       [
         'de tenant, desde self',
         actor([], { scope: 'self' }),
@@ -238,9 +233,16 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
         FOREIGN,
         'out_of_scope',
       ],
+      ['de plataforma', everything, { ...SYSTEM, ...PLATFORM }, 'out_of_scope'],
       [
-        'de plataforma',
-        everything,
+        'de plataforma, con un actor restringido',
+        restricted,
+        { ...SYSTEM, ...PLATFORM },
+        'out_of_scope',
+      ],
+      [
+        'de plataforma, desde plataforma',
+        platformActor,
         { ...SYSTEM, ...PLATFORM },
         'platform_role_read_only',
       ],
@@ -302,26 +304,30 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
       );
     });
 
-    it('deniega el desajuste de ámbito en los dos sentidos', () => {
+    it('deniega un rol de tenant en una membresía de plataforma', () => {
       const platformMembership = membership({ tenantId: null });
-      expect(assign(reader, role([], PLATFORM), membership())).toBe(
-        'scope_mismatch',
-      );
       expect(assign(platformActor, role([]), platformMembership)).toBe(
         'scope_mismatch',
       );
     });
 
-    it.each<[string, AuthorizationContext, string | null]>([
-      ['en su membresía de tenant', reader, 'tenant-a'],
-      ['desde plataforma', platformActor, null],
+    it('nadie se autoasigna un rol de plataforma', () => {
+      const own = membership({ ...OWN, tenantId: null });
+      expect(assign(platformActor, role([], PLATFORM), own)).toBe(
+        'platform_role_self_assignment',
+      );
+    });
+
+    it.each<[string, Partial<TargetMembership>]>([
+      ['a otro usuario', {}],
+      ['a uno mismo', OWN],
     ])(
-      'nadie se autoasigna un rol de plataforma: %s',
-      (_label, by, tenantId) => {
-        const own = membership({ ...OWN, tenantId });
-        expect(assign(by, role([], PLATFORM), own)).toBe(
-          'platform_role_self_assignment',
-        );
+      'desde un tenant, un rol de plataforma no se revela al asignarlo %s',
+      (_label, to) => {
+        for (const permissionKeys of [[], undefined]) {
+          const target = role([], { ...PLATFORM, permissionKeys });
+          expect(assign(reader, target, membership(to))).toBe('out_of_scope');
+        }
       },
     );
 
@@ -360,7 +366,6 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
     });
 
     it.each<[string, object, object]>([
-      ['rol de tenant sin tenantId', { tenantId: null }, {}],
       ['rol de plataforma con tenantId', { scope: 'platform' }, {}],
       ['rol sin lista de permisos', { permissionKeys: undefined }, {}],
       ['membresía sin usuario', {}, { userId: undefined }],
@@ -388,13 +393,7 @@ describe('política de roles (BE-05-007 y BE-05-008)', () => {
     it.each<
       [string, AuthorizationContext, object, Partial<TargetMembership>, string]
     >([
-      [
-        'un rol de plataforma',
-        actor([]),
-        PLATFORM,
-        {},
-        'platform_role_read_only',
-      ],
+      ['un rol de plataforma', actor([]), PLATFORM, {}, 'out_of_scope'],
       [
         'un rol de otro tenant',
         actor([]),

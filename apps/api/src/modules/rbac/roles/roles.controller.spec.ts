@@ -451,19 +451,25 @@ describe('/api/v1/roles (BE-05-005)', () => {
       '%s: segunda barrera si el repositorio no filtra por tenant',
       async (method, body) => {
         store.leaky = true;
-        store.roles = [role('r-b', { tenantId: 'tenant-b' })];
+        store.roles = [
+          role('r-b', { tenantId: 'tenant-b' }),
+          role('p', { scope: 'platform', tenantId: null, type: 'system' }),
+        ];
         const before = [...store.roles];
         for (const actor of [ACTOR, RESTRICTED]) {
           context = actor;
-          expect(await call(method, '/r-b', body)).toEqual(
-            envelope('NOT_FOUND'),
-          );
+          for (const id of ['r-b', 'p']) {
+            expect(await call(method, `/${id}`, body)).toEqual(
+              envelope('NOT_FOUND'),
+            );
+          }
         }
         expect(store.roles).toEqual(before);
-        const denied = method in ACTIONS ? 2 : 0;
+        const denied = method in ACTIONS ? 4 : 0;
         expect(record).toHaveBeenCalledTimes(denied);
-        if (denied) {
-          expect(record).toHaveBeenLastCalledWith(
+        for (let nth = 1; nth <= denied; nth++) {
+          expect(record).toHaveBeenNthCalledWith(
+            nth,
             expect.objectContaining({
               reason: 'out_of_scope',
               tenantId: 'tenant-a',
@@ -486,6 +492,33 @@ describe('/api/v1/roles (BE-05-005)', () => {
       store.leaky = true;
       expect(await call('GET')).toEqual(envelope('NOT_FOUND'));
     });
+
+    it.each([0, 1, 2])(
+      'la lista se anula con el rol ajeno en la posición %i',
+      async (position) => {
+        store.leaky = true;
+        // Por nombre: r-0, r-1 y r-2.
+        store.roles = [0, 1, 2].map((i) =>
+          role(`r-${i}`, i === position ? { tenantId: 'tenant-b' } : {}),
+        );
+        expect(await call('GET')).toEqual(envelope('NOT_FOUND'));
+      },
+    );
+
+    it.each(BY_ID)(
+      '%s: un id con caracteres de control es 404 sin llegar al puerto',
+      async (method, body) => {
+        for (const id of ['%00', 'r-1%00', 'r%0A1', 'r%1F1', 'r-1%7F']) {
+          expect(await call(method, `/${id}`, body)).toEqual(
+            envelope('NOT_FOUND'),
+          );
+        }
+        expect(store.tenants).toEqual([]);
+        // Los demás caracteres sí llegan.
+        await call(method, '/r%20%C2%80', body);
+        expect(store.tenants).toEqual(['tenant-a']);
+      },
+    );
 
     it('crea en el tenant del contexto, y el cuerpo no puede cambiarlo', async () => {
       expect(
@@ -589,6 +622,18 @@ describe('/api/v1/roles (BE-05-005)', () => {
       expect(store.roles).toEqual(before);
       // Es un dato repetido, no un intento denegado.
       expect(record).not.toHaveBeenCalled();
+    });
+
+    it('iguala letras que solo se componen en minúscula: «J» + U+030C y «ǰ»', async () => {
+      const [upper, lower] = ['J\u030c', '\u01f0'];
+      expect(roleNameKey(upper)).toBe(lower);
+      for (const [used, name] of [
+        [upper, lower],
+        [lower, upper],
+      ]) {
+        store.roles = [role('r-1', { name: used })];
+        expect(await call('POST', '', { name })).toEqual(duplicate);
+      }
     });
 
     it('no choca con otro tenant, con otros acentos ni consigo mismo', async () => {
@@ -1003,6 +1048,10 @@ describe('/api/v1/roles (BE-05-005)', () => {
       [`cursor=${cursor(['name', 'alfa'])}`, 'cursor', 'invalid'],
       [`cursor=${cursor(['name', 1, 'r-1'])}`, 'cursor', 'invalid'],
       [`cursor=${cursor(['name', 'alfa', ''])}`, 'cursor', 'invalid'],
+      ...['\u0000', '\u001f', '\u007f'].flatMap((char) => [
+        [`cursor=${cursor(['name', `a${char}`, 'r-1'])}`, 'cursor', 'invalid'],
+        [`cursor=${cursor(['name', 'alfa', `r${char}`])}`, 'cursor', 'invalid'],
+      ]),
       // De una lista con otro orden.
       [`cursor=${cursor(['-name', 'alfa', 'r-1'])}`, 'cursor', 'invalid'],
       [

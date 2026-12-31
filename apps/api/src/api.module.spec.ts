@@ -7,7 +7,11 @@ import type { NodeEnv } from '@app/config';
 import { ApiModule } from './api.module';
 import { HealthController } from './health/health.controller';
 import { configureHttpApp } from './http-app';
-import { PermissionsController, RolesController } from './modules/rbac';
+import {
+  PermissionsController,
+  RoleAssignmentsController,
+  RolesController,
+} from './modules/rbac';
 import { OPENAPI_JSON_PATH } from './openapi';
 
 const silentLogger: LoggerService = {
@@ -232,6 +236,9 @@ describe('ApiModule', () => {
       PermissionsController,
     );
     expect(moduleRef.get(RolesController)).toBeInstanceOf(RolesController);
+    expect(moduleRef.get(RoleAssignmentsController)).toBeInstanceOf(
+      RoleAssignmentsController,
+    );
     await moduleRef.close();
   });
 
@@ -255,7 +262,11 @@ describe('ApiModule', () => {
           'GET /api/v1/roles/:roleId',
           'POST /api/v1/roles',
           'PATCH /api/v1/roles/:roleId',
+          'PUT /api/v1/roles/:roleId/permissions',
           'DELETE /api/v1/roles/:roleId',
+          'GET /api/v1/role-assignments',
+          'POST /api/v1/role-assignments',
+          'DELETE /api/v1/role-assignments/:membershipId/:roleId',
         ]);
       });
 

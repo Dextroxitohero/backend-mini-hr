@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import {
@@ -20,6 +21,8 @@ import {
 } from '@nestjs/swagger';
 import { CurrentAuthorization, RequirePermissions } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
+import { ResourceIdPipe } from '../resource-id.pipe';
+import { ChangeRolePermissionsUseCase } from './change-role-permissions.use-case';
 import { CreateRoleUseCase } from './create-role.use-case';
 import { DeleteRoleUseCase } from './delete-role.use-case';
 import { GetRoleUseCase } from './get-role.use-case';
@@ -33,6 +36,7 @@ import {
   ROLE_TYPES,
   parseCreateRole,
   parseListRoles,
+  parseRolePermissions,
   parseUpdateRole,
 } from './role-input';
 import {
@@ -73,6 +77,7 @@ export class RolesController {
     private readonly createRole: CreateRoleUseCase,
     private readonly updateRole: UpdateRoleUseCase,
     private readonly deleteRole: DeleteRoleUseCase,
+    private readonly changePermissions: ChangeRolePermissionsUseCase,
   ) {}
 
   @Get()
@@ -134,7 +139,7 @@ export class RolesController {
   @ApiOkResponse({ description: 'El rol.', schema: ROLE_DETAIL_SCHEMA })
   async get(
     @CurrentAuthorization() context: AuthorizationContext,
-    @Param('roleId') roleId: string,
+    @Param('roleId', ResourceIdPipe) roleId: string,
   ): Promise<RoleDetailResponse> {
     return toRoleDetailResponse(await this.getRole.execute(context, roleId));
   }
@@ -195,11 +200,51 @@ export class RolesController {
   })
   async update(
     @CurrentAuthorization() context: AuthorizationContext,
-    @Param('roleId') roleId: string,
+    @Param('roleId', ResourceIdPipe) roleId: string,
     @Body() body: unknown,
   ): Promise<RoleDetailResponse> {
     return toRoleDetailResponse(
       await this.updateRole.execute(context, roleId, parseUpdateRole(body)),
+    );
+  }
+
+  @Put(':roleId/permissions')
+  @RequirePermissions('roles:update')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Sustituir los permisos de un rol personalizado',
+    description: 'Requiere `roles:update`. Reemplazo total, idempotente.',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['permissionKeys'],
+      additionalProperties: false,
+      properties: {
+        permissionKeys: {
+          type: 'array',
+          items: { type: 'string', example: 'roles:read' },
+          description:
+            'Conjunto completo. Solo se añaden permisos que tenga quien lo cambia.',
+        },
+      },
+    },
+  })
+  @ApiOkResponse({
+    description: 'El rol con sus permisos nuevos.',
+    schema: ROLE_DETAIL_SCHEMA,
+  })
+  async replacePermissions(
+    @CurrentAuthorization() context: AuthorizationContext,
+    @Param('roleId', ResourceIdPipe) roleId: string,
+    @Body() body: unknown,
+  ): Promise<RoleDetailResponse> {
+    return toRoleDetailResponse(
+      await this.changePermissions.execute(
+        context,
+        roleId,
+        parseRolePermissions(body),
+      ),
     );
   }
 
@@ -214,7 +259,7 @@ export class RolesController {
   @ApiNoContentResponse({ description: 'Eliminado.' })
   async delete(
     @CurrentAuthorization() context: AuthorizationContext,
-    @Param('roleId') roleId: string,
+    @Param('roleId', ResourceIdPipe) roleId: string,
   ): Promise<void> {
     await this.deleteRole.execute(context, roleId);
   }

@@ -7,9 +7,8 @@ export interface ExcludedAssignment {
 /**
  * Puerto de lectura para `RBAC_LAST_ADMIN` (05-rbac, regla 5).
  *
- * Quien lo implemente debe leer dentro de la transacción que revoca y con el
- * bloqueo descrito en «Concurrencia» (README): sin él, dos revocaciones
- * simultáneas pueden dejar el tenant sin administradores.
+ * Solo se obtiene dentro de una transacción de `RoleGrantTransactions`, que
+ * impide que dos revocaciones simultáneas dejen el tenant sin administradores.
  */
 export abstract class ActiveAdministratorRepository {
   /**

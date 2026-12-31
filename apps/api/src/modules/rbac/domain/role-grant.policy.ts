@@ -129,6 +129,10 @@ export function checkRoleAssignment(
   // Primero la membresía: fuera de alcance, nada de lo demás debe revelarla.
   const outOfScope = checkMembershipScope(actor, membership);
   if (outOfScope) return outOfScope;
+  // Después el tenant del rol: uno de plataforma tampoco se revela (§11.5).
+  if (actor.scope !== 'platform' && role.tenantId !== actor.tenantId) {
+    return deny('out_of_scope');
+  }
 
   const keys = copyStringList(role.permissionKeys);
   if (
@@ -140,13 +144,6 @@ export function checkRoleAssignment(
   }
   if (role.scope === 'platform' && membership.userId === actor.userId) {
     return deny('platform_role_self_assignment');
-  }
-  if (
-    role.scope === 'tenant' &&
-    actor.scope !== 'platform' &&
-    role.tenantId !== actor.tenantId
-  ) {
-    return deny('out_of_scope');
   }
   // Defensa en profundidad: ningún endpoint llega aquí mientras rija D-9 (§11.5).
   if ((role.scope === 'platform') !== (membership.tenantId === null)) {
@@ -204,13 +201,18 @@ function checkRoleManagement(
   return actor.scope === 'tenant' ? undefined : deny('actor_scope_not_allowed');
 }
 
-/** El rol es de tenant y del tenant del actor. */
-const checkTenantRole = (
+/**
+ * El rol es del tenant del actor (404) y, después, de tenant y no de plataforma
+ * (403). En ese orden, un rol de plataforma no se revela desde un tenant.
+ */
+function checkTenantRole(
   actor: AuthorizationContext,
   role: TargetRole,
-): GrantDenial | undefined =>
-  checkRoleManagement(actor, role.scope) ??
-  (role.tenantId === actor.tenantId ? undefined : deny('out_of_scope'));
+): GrantDenial | undefined {
+  if (!isAuthorizationContext(actor)) return deny('invalid_input');
+  if (role.tenantId !== actor.tenantId) return deny('out_of_scope');
+  return checkRoleManagement(actor, role.scope);
+}
 
 /** Solo se modifican los roles `custom` (regla 4). */
 function checkCustomRole(role: TargetRole): GrantDenial | undefined {
@@ -229,7 +231,7 @@ const checkUnrestricted = (
     : deny('company_restricted_actor');
 
 /** La membresía es del tenant del actor y está dentro de sus empresas. */
-function checkMembershipScope(
+export function checkMembershipScope(
   actor: AuthorizationContext,
   membership: TargetMembership,
 ): GrantDenial | undefined {

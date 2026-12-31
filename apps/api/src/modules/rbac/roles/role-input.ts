@@ -1,6 +1,10 @@
 import { copyStringList } from '@app/authz';
-import { AppException } from '@app/common';
-import type { ErrorDetail } from '@app/common';
+import {
+  hasControlCharacter,
+  readBody,
+  validationFailed,
+} from '../request-input';
+import type { Fields, Issues } from '../request-input';
 import { ROLE_SORTS, decodeRoleCursor } from './role-cursor';
 import type { RoleSort } from './role-cursor';
 import type { RolePosition, RoleSummary } from './role.repository';
@@ -32,9 +36,6 @@ export interface ListRolesInput {
   readonly type?: RoleSummary['type'];
   readonly after?: RolePosition;
 }
-
-type Fields = Readonly<Record<string, unknown>>;
-type Issues = ErrorDetail[];
 
 /*
  * Validación de contracts/API.md §11.4. Cada función lanza un único
@@ -76,6 +77,21 @@ export function parseUpdateRole(body: unknown): UpdateRoleInput {
   };
 }
 
+/** Cuerpo de `PUT /roles/{roleId}/permissions`: el conjunto completo. */
+export function parseRolePermissions(body: unknown): readonly string[] {
+  const issues: Issues = [];
+  const { permissionKeys } = readBody(body, ['permissionKeys'], issues);
+  const keys = copyStringList(permissionKeys);
+  if (!keys) {
+    issues.push({
+      field: 'permissionKeys',
+      issue: permissionKeys === undefined ? 'required' : 'invalid_type',
+    });
+  }
+  if (issues.length > 0 || !keys) throw validationFailed(issues);
+  return [...new Set(keys)];
+}
+
 /** Los parámetros desconocidos se ignoran; los repetidos son inválidos. */
 export function parseListRoles(query: Fields): ListRolesInput {
   const issues: Issues = [];
@@ -103,23 +119,6 @@ export function parseListRoles(query: Fields): ListRolesInput {
   }
   if (issues.length > 0 || !sort) throw validationFailed(issues);
   return { limit: size, sort, type: knownType, after };
-}
-
-/** Un cuerpo que no es un objeto JSON, o que falta, no equivale a `{}`. */
-function readBody(
-  body: unknown,
-  allowed: readonly string[],
-  issues: Issues,
-): Fields {
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw validationFailed([{ field: 'body', issue: 'invalid_type' }]);
-  }
-  for (const field of Object.keys(body)) {
-    if (!allowed.includes(field)) {
-      issues.push({ field, issue: 'unknown_field' });
-    }
-  }
-  return body as Fields;
 }
 
 function readName(value: unknown, issues: Issues): string | undefined {
@@ -158,12 +157,5 @@ function readDescription(
   return value;
 }
 
-/** U+0000–U+001F y U+007F (§11.4). */
-const hasControlCharacter = (text: string): boolean =>
-  [...text].some((char) => char <= '\u001f' || char === '\u007f');
-
 /** Caracteres Unicode (code points), no unidades UTF-16 (§11.4). */
 const lengthOf = (text: string): number => [...text].length;
-
-const validationFailed = (details: readonly ErrorDetail[]): AppException =>
-  new AppException('VALIDATION_FAILED', { details });

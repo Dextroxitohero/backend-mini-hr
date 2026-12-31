@@ -110,12 +110,12 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       'editar un rol de plataforma',
       (grants) =>
         grants.assertCanMutateRole(ACTOR, PLATFORM_ROLE, 'role.update'),
-      { status: 403, code: 'FORBIDDEN' },
+      { status: 404, code: 'NOT_FOUND' },
       {
         action: 'role.update',
         resourceType: 'role',
         resourceId: 'rol-x',
-        reason: 'platform_role_read_only',
+        reason: 'out_of_scope',
       },
     ],
     [
@@ -175,12 +175,12 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     [
       'asignar un rol de plataforma a una membresía de tenant',
       (grants) => grants.assertCanAssignRole(ACTOR, PLATFORM_ROLE, MEMBERSHIP),
-      { status: 422, code: 'RBAC_SCOPE_MISMATCH' },
+      { status: 404, code: 'NOT_FOUND' },
       {
         action: 'role-assignment.create',
         resourceType: 'role-assignment',
         resourceId: 'membresia-b/rol-x',
-        reason: 'scope_mismatch',
+        reason: 'out_of_scope',
       },
     ],
     [
@@ -329,6 +329,25 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       ]);
     },
   );
+
+  it('desde plataforma: 403 al editar un rol suyo y 422 por ámbito', async () => {
+    const grants = await authorizer(jest.fn().mockResolvedValue(undefined));
+    const platform: AuthorizationContext = {
+      ...ACTOR,
+      scope: 'platform',
+      tenantId: null,
+      companyAccess: { kind: 'unrestricted' },
+    };
+    const own = { ...MEMBERSHIP, tenantId: null };
+    expect(
+      errorOf(() =>
+        grants.assertCanMutateRole(platform, PLATFORM_ROLE, 'role.update'),
+      ).code,
+    ).toBe('FORBIDDEN');
+    expect(
+      errorOf(() => grants.assertCanAssignRole(platform, ROLE, own)).code,
+    ).toBe('RBAC_SCOPE_MISMATCH');
+  });
 
   it('lista las claves desconocidas en details, no en la auditoría', async () => {
     const record = jest.fn().mockResolvedValue(undefined);

@@ -1,6 +1,7 @@
 import { isId } from '@app/authz';
 import { formatInstant, parseInstant } from '@app/common';
 import { roleNameKey } from '../domain/role-name';
+import { hasControlCharacter } from '../request-input';
 import type {
   RoleListQuery,
   RolePosition,
@@ -44,6 +45,8 @@ export function decodeRoleCursor(
     if (!Array.isArray(value) || value.length !== 3) return undefined;
     const [cursorSort, key, id] = value as unknown[];
     if (cursorSort !== sort || !isId(key) || !isId(id)) return undefined;
+    // Ningún cursor emitido los lleva, y PostgreSQL no admite NUL.
+    if (hasControlCharacter(key) || hasControlCharacter(id)) return undefined;
     if (toOrder(sort).sortBy === 'createdAt') parseInstant(key);
     return { key, id };
   } catch {

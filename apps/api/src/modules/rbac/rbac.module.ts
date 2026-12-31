@@ -8,6 +8,17 @@ import { LogAuditSink } from './audit/log-audit-sink';
 import { ListPermissionsUseCase } from './list-permissions.use-case';
 import { PermissionsController } from './permissions.controller';
 import { RoleGrantAuthorizer } from './role-grant.authorizer';
+import { AssignRoleUseCase } from './role-assignments/assign-role.use-case';
+import { ListRoleAssignmentsUseCase } from './role-assignments/list-role-assignments.use-case';
+import { RevokeRoleUseCase } from './role-assignments/revoke-role.use-case';
+import {
+  MembershipRepository,
+  RoleAssignmentRepository,
+} from './role-assignments/role-assignment.repository';
+import { RoleAssignmentsController } from './role-assignments/role-assignments.controller';
+import { UnavailableRoleGrantStore } from './role-assignments/unavailable-role-grant-store';
+import { RoleGrantTransactions } from './role-grant.transactions';
+import { ChangeRolePermissionsUseCase } from './roles/change-role-permissions.use-case';
 import { CreateRoleUseCase } from './roles/create-role.use-case';
 import { DeleteRoleUseCase } from './roles/delete-role.use-case';
 import { GetRoleUseCase } from './roles/get-role.use-case';
@@ -28,7 +39,11 @@ export class RbacModule {
     return {
       module: RbacModule,
       imports: [AuthzModule.forRoot(options)],
-      controllers: [PermissionsController, RolesController],
+      controllers: [
+        PermissionsController,
+        RolesController,
+        RoleAssignmentsController,
+      ],
       providers: [
         ListPermissionsUseCase,
         RoleGrantAuthorizer,
@@ -37,9 +52,22 @@ export class RbacModule {
         CreateRoleUseCase,
         UpdateRoleUseCase,
         DeleteRoleUseCase,
+        ChangeRolePermissionsUseCase,
+        ListRoleAssignmentsUseCase,
+        AssignRoleUseCase,
+        RevokeRoleUseCase,
         // Sin persistencia hasta ADR-009: 503.
         { provide: RoleRepository, useClass: UnavailableRoleStore },
         { provide: RoleUsageRepository, useClass: UnavailableRoleStore },
+        {
+          provide: RoleGrantTransactions,
+          useClass: UnavailableRoleGrantStore,
+        },
+        { provide: MembershipRepository, useClass: UnavailableRoleGrantStore },
+        {
+          provide: RoleAssignmentRepository,
+          useClass: UnavailableRoleGrantStore,
+        },
         // Solo log hasta que exista 12-audit.
         { provide: AuditSink, useClass: LogAuditSink },
         // Global: protege las rutas de todos los módulos de la aplicación.

@@ -12,6 +12,7 @@ import { rbacException } from './domain/rbac-errors';
 import {
   DENIAL_CODES,
   checkAdministratorRemains,
+  checkMembershipScope,
   checkRoleAssignment,
   checkRoleCreation,
   checkRoleMutation,
@@ -31,7 +32,7 @@ import type {
 export interface RevocationState {
   /** `false` si la asignación ya no existe: no queda nada que revocar. */
   readonly assigned: boolean;
-  /** Ligado a esa transacción; ver «Concurrencia» en el README. */
+  /** `tx.administrators`, ligado a esa transacción. */
   readonly administrators: ActiveAdministratorRepository;
 }
 
@@ -105,6 +106,18 @@ export class RoleGrantAuthorizer {
         resourceId: role.id,
       },
     );
+  }
+
+  /**
+   * Leer las asignaciones de una membresía exige el mismo alcance que
+   * cambiarlas. Es una lectura: no se audita.
+   */
+  assertCanReadAssignments(
+    actor: AuthorizationContext,
+    membership: TargetMembership,
+  ): void {
+    const denial = checkMembershipScope(actor, membership);
+    if (denial) throw toException(denial);
   }
 
   assertCanAssignRole(

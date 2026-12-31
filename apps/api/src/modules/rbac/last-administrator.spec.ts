@@ -300,7 +300,7 @@ describe('último administrador activo (BE-05-008)', () => {
       role('admin', { scope: 'platform', tenantId: null }),
       membership('m-1'),
       ACTOR,
-      'FORBIDDEN',
+      'NOT_FOUND',
     ],
   ])(
     'el alcance va antes que el último administrador: %s',

@@ -4,6 +4,9 @@
  * mayúsculas. También iguala las dos formas Unicode de una letra con acento
  * («é» en uno o en dos caracteres). Los acentos sí distinguen: «Área» y «Area»
  * son nombres distintos.
+ *
+ * Se normaliza también después de pasar a minúsculas: «J̌» no tiene forma de un
+ * solo carácter, pero su minúscula «ǰ» (U+01F0) sí.
  */
 export const roleNameKey = (name: string): string =>
-  name.trim().normalize('NFC').toLowerCase();
+  name.trim().normalize('NFC').toLowerCase().normalize('NFC');
