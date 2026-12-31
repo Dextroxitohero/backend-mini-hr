@@ -97,14 +97,19 @@ type Locking = 'tenant' | 'role' | 'none';
 /** Como en el puerto: `work` se repite, con límite, solo ante un conflicto. */
 const MAX_ATTEMPTS = 3;
 const SERIALIZATION_FAILURE = '40001';
+const serializationFailure = () =>
+  Object.assign(new Error('could not serialize access'), {
+    code: SERIALIZATION_FAILURE,
+  });
 
 /**
  * Adaptador en memoria de los tres puertos. Solo existe en este archivo: en
  * runtime responde `UnavailableRoleGrantStore`.
  *
  * Cada lectura o escritura cede el turno antes, así que dos transacciones
- * simultáneas se intercalan operación a operación si nada las bloquea. No
- * deshace las escrituras: si un caso de uso escribiera antes de denegar, se vería.
+ * simultáneas se intercalan operación a operación si nada las bloquea. Solo
+ * deshace las escrituras si falla al confirmar: si un caso de uso escribiera antes
+ * de denegar, se vería.
  */
 class InMemoryGrants
   implements
@@ -129,6 +134,10 @@ class InMemoryGrants
   attempts: string[][] = [];
   /** Escrituras que aún fallarán con un conflicto de serialización. */
   conflicts = 0;
+  /** Lo mismo al confirmar, cuando `work` ya ha terminado bien. */
+  commitConflicts = 0;
+  /** Transacciones confirmadas. */
+  commits = 0;
   /** Permisos del rol y alcance de la membresía al guardar cada asignación. */
   granted: { keys?: readonly string[]; access?: CompanyAccess }[] = [];
   private readonly locks = new Map<string, Promise<void>>();
@@ -145,6 +154,8 @@ class InMemoryGrants
     this.counts = 0;
     this.attempts = [];
     this.conflicts = 0;
+    this.commitConflicts = 0;
+    this.commits = 0;
     this.granted = [];
     this.locks.clear();
   }
@@ -165,8 +176,16 @@ class InMemoryGrants
       await this.start;
       await turn;
       for (let attempt = 1; ; attempt += 1) {
+        const { roles, assigned, granted } = this;
+        const before = {
+          roles: [...roles],
+          assigned: [...assigned],
+          granted: [...granted],
+        };
         try {
-          return await work(this.transaction(lock));
+          const result = await work(this.transaction(lock));
+          await this.commit(before);
+          return result;
         } catch (error) {
           const { code } = error as { code?: string };
           if (code !== SERIALIZATION_FAILURE || attempt === MAX_ATTEMPTS) {
@@ -177,6 +196,19 @@ class InMemoryGrants
     } finally {
       for (const release of releases) release();
     }
+  }
+
+  /** Si hay conflicto, deja los datos como estaban `before` de la transacción. */
+  private async commit(
+    before: Pick<InMemoryGrants, 'roles' | 'assigned' | 'granted'>,
+  ): Promise<void> {
+    await nextTurn();
+    if (this.commitConflicts > 0) {
+      this.commitConflicts -= 1;
+      Object.assign(this, before);
+      throw serializationFailure();
+    }
+    this.commits += 1;
   }
 
   async findById(tenantId: string, membershipId: string) {
@@ -201,9 +233,7 @@ class InMemoryGrants
       steps.push(step);
       if (this.conflicts === 0) return;
       this.conflicts -= 1;
-      throw Object.assign(new Error('could not serialize access'), {
-        code: SERIALIZATION_FAILURE,
-      });
+      throw serializationFailure();
     };
     return {
       roles: {
@@ -1219,15 +1249,32 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       },
     );
 
-    describe('conflicto de serialización dentro de `work`', () => {
+    it.each(WRITES)('%j: se audita después de confirmar', async (request) => {
+      seed();
+      const commits: number[] = [];
+      record.mockImplementation(() => {
+        commits.push(store.commits);
+        return Promise.resolve();
+      });
+      await call(...request);
+      expect(commits).toEqual([1]);
+    });
+
+    describe.each<[string, 'conflicts' | 'commitConflicts']>([
+      ['dentro de `work`', 'conflicts'],
+      ['al confirmar', 'commitConflicts'],
+    ])('conflicto de serialización %s', (_when, conflicts) => {
       it.each(WRITES)(
-        '%j: se repite entera y se audita una sola vez',
+        '%j: se repite entera y el cambio se audita una sola vez',
         async (request, steps, status) => {
           seed();
-          store.conflicts = MAX_ATTEMPTS - 1;
+          store[conflicts] = MAX_ATTEMPTS - 1;
           expect((await call(...request)).status).toBe(status);
           expect(store.attempts).toEqual([steps, steps, steps]);
-          expect(record).toHaveBeenCalledTimes(1);
+          expect(store.commits).toBe(1);
+          expect(record.mock.calls).toEqual([
+            [expect.objectContaining({ outcome: 'succeeded' })],
+          ]);
         },
       );
 
@@ -1236,7 +1283,7 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
         async (request) => {
           seed();
           const before = saved();
-          store.conflicts = MAX_ATTEMPTS;
+          store[conflicts] = MAX_ATTEMPTS;
           expect(await call(...request)).toEqual(envelope('INTERNAL_ERROR'));
           expect(store.attempts).toHaveLength(MAX_ATTEMPTS);
           expect(saved()).toEqual(before);

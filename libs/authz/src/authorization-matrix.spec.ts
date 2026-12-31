@@ -142,6 +142,11 @@ const platform = (...roles: RoleRecord[]): Actor => ({
   },
   roles,
 });
+/** Roles de `membresia-b`, otra membresía que puede entrar en todas las rutas. */
+const OTHER_MEMBERSHIP_ROLES = [
+  role(BOTH, { id: 'rol-de-b' }),
+  { ...PLATFORM_ROLE, id: 'rol-de-b-plataforma' },
+];
 const NO_SESSION: Actor = { identity: null, roles: [READER, PLATFORM_ROLE] };
 
 /** Lo que daría acceso a lo ajeno, y lo quitaría a lo propio, si se leyera. */
@@ -174,6 +179,27 @@ const MATRIX: [group: string, rows: [string, Actor, string, number][]][] = [
       ['inexistente', TENANT, 'company/no-existe', 404],
       ['recurso de plataforma', TENANT, 'company/plataforma', 404],
       ['rol de otro tenant', tenant(role(BOTH, B)), 'company/general', 403],
+    ],
+  ],
+  [
+    // `x-membership-id` nombra a otra membresía que sí tiene el permiso.
+    'membresía sin el permiso',
+    [
+      ['tenant', tenant(role(['roles:read'])), 'company/general', 403],
+      [
+        'tenant, inexistente',
+        tenant(role(['roles:read'])),
+        'company/no-existe',
+        403,
+      ],
+      [
+        'empresa',
+        member('tenant', [role(['own-documents:read'])], ['e-1']),
+        'company/de-e1',
+        403,
+      ],
+      ['self', member('self', [role(['documents:read'])]), 'own/mio', 403],
+      ['plataforma', platform(), 'platform/plataforma', 403],
     ],
   ],
   [
@@ -325,19 +351,26 @@ describe('matriz de autorización: guard y AccessPolicy (BE-05-010)', () => {
     })
       .overrideProvider(AuthorizationIdentityProvider)
       .useValue({ getIdentity: () => Promise.resolve(actor.identity) })
-      // Los puertos no filtran: decide el resolutor.
+      // Este puerto no filtra: decide el resolutor.
       .overrideProvider(RoleReadRepository)
-      .useValue({ findByIds: () => Promise.resolve(actor.roles) })
+      .useValue({
+        findByIds: () =>
+          Promise.resolve([...actor.roles, ...OTHER_MEMBERSHIP_ROLES]),
+      })
       .overrideProvider(RoleAssignmentReadRepository)
       .useValue({
-        findByMembership: (tenantId: string | null, membershipId: string) =>
-          Promise.resolve(
-            actor.roles.map(({ id }) => ({
-              membershipId,
-              roleId: id,
-              tenantId,
-            })),
-          ),
+        // Los roles del actor son solo de la membresía de su sesión.
+        findByMembership: (tenantId: string | null, membershipId: string) => {
+          const roles =
+            membershipId === actor.identity?.membershipId
+              ? actor.roles
+              : membershipId === FORGED_HEADERS['x-membership-id']
+                ? OTHER_MEMBERSHIP_ROLES
+                : [];
+          return Promise.resolve(
+            roles.map(({ id }) => ({ membershipId, roleId: id, tenantId })),
+          );
+        },
       })
       .compile();
     app = moduleRef.createNestApplication({ logger: false });

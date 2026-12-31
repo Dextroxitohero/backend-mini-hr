@@ -138,7 +138,12 @@ En cualquiera de ellas, `run` decide según el error:
 | Conflicto de serialización (`40001`) o interbloqueo (`40P01`) | Repite `work` completo en una transacción nueva, con un límite de intentos, **también si surgió en una consulta dentro de `work`**. Al agotarlos, lo propaga |
 | Cualquier otro error de `work` (`404`, `422`, `409`…)         | Lo propaga sin repetir                                                                                                                                       |
 
-Para que funcione, un caso de uso no captura los errores de `tx` ni audita dentro de `work`.
+El conflicto también puede surgir al confirmar, cuando `work` ya ha terminado bien. Para que la repetición funcione, un caso de uso:
+
+- no captura los errores de `tx`;
+- audita el **cambio** (`succeeded`) después de confirmar. Dentro de `work` registraría cambios no confirmados, o el mismo varias veces.
+
+Las **denegaciones** (`denied`) sí se auditan dentro de `work`, desde `RoleGrantAuthorizer`: su `404`, `403`, `422` o `409` se propaga sin repetir, así que se registran una sola vez y no dependen de que se confirme nada.
 
 `role-grants.controller.spec.ts` intercala dos peticiones operación a operación en cada caso, y comprueba que cada escritura hace sus lecturas en su misma transacción. Repite la prueba con un bloqueo insuficiente (solo el rol, o ninguno) para demostrar que la carrera ocurriría.
 
@@ -191,7 +196,7 @@ Se registra con `recordAudit`, que no espera ni lanza. Si falla, se anota en el 
 
 ## Matriz de autorización (BE-05-010)
 
-Dos matrices prueban la cadena completa, de la sesión y los roles a la respuesta HTTP. Todas las filas de rbac envían cabeceras falsificadas de usuario, tenant, empresa, ámbito y permisos; las de `libs/authz` se ejecutan con y sin ellas.
+Dos matrices prueban la cadena completa, de la sesión y los roles a la respuesta HTTP. Todas las filas de rbac envían cabeceras falsificadas: unas, solo `x-membership-id`; las demás, usuario, membresía, tenant, empresa, ámbito y permisos. Las de `libs/authz` se ejecutan con y sin ellas.
 
 - `libs/authz/src/authorization-matrix.spec.ts`: guard y `AccessPolicy`, con rutas sintéticas.
 - `authorization-matrix.spec.ts` (este módulo): cada ruta con permiso contra cada tipo de actor, y los recursos propios y ajenos. Falla si aparece una ruta que no esté en la tabla.
@@ -210,7 +215,7 @@ Estos casos ya estaban cubiertos por separado, con el contexto puesto a mano o s
 
 ## Mutaciones comprobadas (BE-05-010)
 
-Son 33. Cada cambio, aplicado por separado, hace fallar al menos un test de las matrices o de `role-grants.controller.spec.ts`:
+Son 37. Cada cambio, aplicado por separado, hace fallar al menos un test de las matrices o de `role-grants.controller.spec.ts`:
 
 - **Sin contexto** (1)
   - Guard: tratar la falta de sesión como 403
@@ -234,8 +239,9 @@ Son 33. Cada cambio, aplicado por separado, hace fallar al menos un test de las 
   - Resolutor: no comprobar que el rol esté activo
 - **Permiso inexistente** (1)
   - Resolutor: aceptar `recurso:*` como comodín
-- **Cabeceras** (5)
+- **Cabeceras** (6)
   - Tomar el usuario de `x-user-id`
+  - Tomar la membresía de `x-membership-id`
   - Tomar el tenant de `x-tenant-id`
   - Tomar la empresa de `x-company-id`
   - Tomar el ámbito de `x-scope`
@@ -244,8 +250,11 @@ Son 33. Cada cambio, aplicado por separado, hace fallar al menos un test de las 
   - Permitir otorgar permisos no poseídos
   - Permitir que un actor restringido gestione roles
   - Añadir una ruta que no está en la matriz
-- **L-1: reintento** (3)
-  - Asignar: auditar dentro de `work`
+- **L-1: reintento** (6)
+  - Asignar: auditar dentro de `work`, antes de guardar
+  - Asignar: auditar dentro de `work`, después de guardar
+  - Revocar: auditar dentro de `work`, después de guardar
+  - PUT: auditar dentro de `work`, después de guardar
   - Revocar: capturar los errores de `tx` y responder 409
   - PUT: capturar los errores de `tx` y responder 409
 - **L-3: rol de sistema** (1)

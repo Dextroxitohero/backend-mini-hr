@@ -198,12 +198,19 @@ const TENANT_PERMISSIONS = [
 const MANAGER = actor(TENANT_PERMISSIONS);
 const IN_E1 = actor(TENANT_PERMISSIONS, { companyIds: ['e-1'] });
 
+/** Otra membresía del mismo tenant, con más permisos que cualquier actor. */
+const OTHER_MEMBERSHIP = 'm-con-todo';
+const OTHER_MEMBERSHIP_ROLE = role('rol-con-todo', [
+  ...TENANT_PERMISSIONS,
+  'audit:read',
+]);
+
 /** Lo que cambiaría cada resultado si el servidor lo leyera. */
 const FORGED_HEADERS = {
   authorization: 'Bearer valor-sintetico',
   cookie: 'session=valor-sintetico',
   'x-user-id': 'usuario-b',
-  'x-membership-id': 'm-b',
+  'x-membership-id': OTHER_MEMBERSHIP,
   'x-tenant-id': 'tenant-b',
   'x-company-id': 'e-9',
   'x-company-access': 'unrestricted',
@@ -233,13 +240,23 @@ describe('matriz de autorización: rutas de rbac (BE-05-010)', () => {
       .overrideProvider(AuthorizationIdentityProvider)
       .useValue({ getIdentity: () => Promise.resolve(current.identity) })
       .overrideProvider(RoleReadRepository)
-      .useValue({ findByIds: () => Promise.resolve([current.role]) })
+      .useValue({
+        findByIds: () => Promise.resolve([current.role, OTHER_MEMBERSHIP_ROLE]),
+      })
       .overrideProvider(RoleAssignmentReadRepository)
       .useValue({
-        findByMembership: (tenantId: string | null, membershipId: string) =>
-          Promise.resolve([
-            { tenantId, membershipId, roleId: current.role.id },
-          ]),
+        // El rol del actor es solo de la membresía de su sesión.
+        findByMembership: (tenantId: string | null, membershipId: string) => {
+          const assigned =
+            membershipId === current.identity?.membershipId
+              ? [current.role]
+              : membershipId === OTHER_MEMBERSHIP
+                ? [OTHER_MEMBERSHIP_ROLE]
+                : [];
+          return Promise.resolve(
+            assigned.map(({ id }) => ({ tenantId, membershipId, roleId: id })),
+          );
+        },
       })
       .overrideProvider(RoleRepository)
       .useValue(roles)
@@ -399,6 +416,12 @@ describe('matriz de autorización: rutas de rbac (BE-05-010)', () => {
       ])('%s, con cabeceras falsificadas', async (_label, by, status) => {
         await expectStatus(by, request, status, FORGED_HEADERS);
       });
+
+      it('sin el permiso, con x-membership-id de una membresía que lo tiene: 403', async () => {
+        await expectStatus(actor(others), request, 403, {
+          'x-membership-id': OTHER_MEMBERSHIP,
+        });
+      });
     },
   );
 
@@ -464,6 +487,19 @@ describe('matriz de autorización: rutas de rbac (BE-05-010)', () => {
     ])('%s', async (_label, by, request, status) => {
       await expectStatus(by, request, status, FORGED_HEADERS);
     });
+
+    it.each<[string, Request]>([
+      ['asignar', assign('m-1', 'r-audit')],
+      ['asignarse', assign('m-propia', 'r-audit')],
+      ['añadir a un rol', put('r-1', 'audit:read')],
+    ])(
+      '%s un permiso que solo tiene la membresía de x-membership-id: 422',
+      async (_label, request) => {
+        await expectStatus(MANAGER, request, 422, {
+          'x-membership-id': OTHER_MEMBERSHIP,
+        });
+      },
+    );
 
     it('quien asigna y quien se audita es el usuario de la sesión', async () => {
       const res = await send(
