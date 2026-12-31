@@ -163,6 +163,8 @@ X-P0-03 pide migrar por módulo. Dentro de cada fase, las tablas van en el orden
 | P7 | 3 | `plataforma.enrolamientos_faciales` → `plataforma.perfiles_biometricos_faciales` → `plataforma.verificaciones_faciales` |
 | P8 | 1 | `comunicaciones.whatsapp_cuentas_empresa` |
 
+Las cuatro tablas comerciales de `comunicaciones` (`comunicaciones.tarifas_comunicacion`, `comunicaciones.paquetes_comunicacion`, `comunicaciones.consumos_comunicacion`, `comunicaciones.compras_paquete_comunicacion`) figuran en P1 por su módulo, pero esperan a D-13 (DA-18). Si se posponen a P2, van después de `comercial.facturas_suscripcion` y su FK a facturas ya no se difiere.
+
 FK diferidas entre fases:
 
 | Columna | Línea | De → a | Destino | Se añade en |

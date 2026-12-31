@@ -8,13 +8,13 @@ Propuesta del Database Owner a partir de la [auditoría](AUDITORIA_DBML_v3.5.md)
 
 ## 1. Decisiones abiertas para el humano
 
-Las DA-1, DA-2, DA-3 bloquean tablas; las demás tienen un comportamiento provisional seguro.
+Las DA-1, DA-2, DA-3, DA-18 bloquean tablas; las demás tienen un comportamiento provisional seguro.
 
 | Id | Pregunta | Tipo | Qué bloquea o condiciona | Recomendación provisional | Cambio |
 |---|---|---|---|---|---|
-| DA-1 | ¿La suscripción es del tenant, de cada empresa o admite ambas? | comercial | Migrar `comercial.suscripciones` y las tablas ligadas (P2) | Una suscripción por tenant. Coinciden con ello la nota del DBML («por defecto alcance tenant»), DB-09-002 y BE-10-001 (un Stripe Customer por tenant). `suscripcion_empresas` queda solo para repartir cupo. | C-9 |
+| DA-1 | ¿La suscripción es del tenant, de cada empresa o admite ambas? | comercial | Migrar `comercial.suscripciones` y las tablas ligadas (P2) | Una suscripción por tenant. La cabecera del DBML (L4) la deja abierta y D-13 la recoge: conviene decidirla junto con DA-18. Coinciden con ello la nota del DBML («por defecto alcance tenant»), DB-09-002 y BE-10-001 (un Stripe Customer por tenant). `suscripcion_empresas` queda solo para repartir cupo. | C-9 |
 | DA-2 | ADR-004: ¿qué mecanismo de sesión y de MFA se usa? (ya abierta como D-2) | técnica y de seguridad | Migrar `sesiones_auth` y `desafios_auth` (P1) | Sesión opaca con un único hash de token, y tablas de MFA definidas en ese mismo ADR. | C-14 |
-| DA-3 | ¿`asistencias` guarda una fila por empleado y día, o una por turno? | dominio RH | Migrar `rh.asistencias` y lo que depende de ella (P5) | Ninguna segura: elegir mal obliga a recalcular históricos. Se puede esperar, porque es P5. | C-25 |
+| DA-3 | ¿`asistencias` guarda una fila por empleado y día, o una por turno? | dominio RH | Migrar `rh.asistencias` y lo que depende de ella (P5) | Ninguna segura: elegir mal obliga a recalcular históricos. Dato a favor de una fila por día: BE-18-008 habla de «asistencias diarias». En contra: `sesiones_jornada` admite varios turnos por día. Se puede esperar, porque es P5. | C-25 |
 | DA-4 | ¿Los roles de plataforma serán siempre fijos y de solo lectura? (amplía D-9) | dominio y seguridad | Forma definitiva de `administradores_plataforma` | Roles y permisos de plataforma fijos en código; la tabla solo guarda quién tiene cada uno. | C-12 |
 | DA-5 | ¿Los catálogos legales y de sistema son globales o una copia por tenant? | dominio | Seeds de nueve catálogos | Una copia por tenant con `tenant_id NOT NULL`. No abre excepciones en RLS. | C-17 |
 | DA-6 | ¿Qué valores y transiciones admite cada estado o tipo sin documentar? | dominio, por módulo | Los `CHECK` o enums de esas columnas | `text NOT NULL` sin lista cerrada hasta que el `spec.md` del módulo la fije. | C-18 |
@@ -29,8 +29,9 @@ Las DA-1, DA-2, DA-3 bloquean tablas; las demás tienen un comportamiento provis
 | DA-15 | ¿Qué puede ver soporte, con qué aprobación y por cuánto tiempo? | dominio y seguridad | `plataforma.accesos_soporte` (P1) | Solo lectura, con aprobación del tenant y vencimiento. Nunca datos médicos, bancarios, biométricos ni documentos. | C-38 |
 | DA-16 | ¿Un sueldo general puede coexistir con sueldos por puesto? | dominio RH | Regla de solape de `rh.salarios` (P4) | Impedir solapes dentro del mismo ámbito (general, o mismo puesto) y avisar si conviven ambos. | C-39 |
 | DA-17 | ¿Quién valida los límites legales 2026–2030 y contra qué publicación? | legal | Seed de `rh.etapas_normativas_jornada` (P5) | Crear las tablas vacías y no sembrar hasta tener revisión jurídica. | C-41 |
+| DA-18 | D-13: ¿qué se cobra en comunicaciones, a quién (tenant o empresa) y con qué cuota? | comercial | Migrar `tarifas_comunicacion`, `paquetes_comunicacion`, `consumos_comunicacion` y `compras_paquete_comunicacion`; BE-07-007, BE-07-008, BE-07-009, DB-07-003 y FE-07-006 | No crear las cuatro tablas en P1 y decidirlo en P2 junto con DA-1, opción que ya ofrece D-13. El correo transaccional no las necesita. | C-43 |
 
-Los otros dos bloqueantes (H-11 y H-12) no necesitan una regla nueva, sino aprobar C-10 y C-11.
+Los otros bloqueantes (H-11, H-12, H-15, H-50, H-55) no necesitan una regla nueva, sino aprobar C-10, C-11, C-13, C-44.
 
 ## 2. Resumen de cambios
 
@@ -78,6 +79,8 @@ Los otros dos bloqueantes (H-11 y H-12) no necesitan una regla nueva, sino aprob
 | C-40 | FK entre fases | H-48 | Sí | ADR (técnico, X-P0-03) |
 | C-41 | Seed normativo | H-49 | Sí | **DECISIÓN ABIERTA** DA-17 |
 | C-42 | Funciones sin tabla y retención | H-44, H-53 | No: tablas nuevas | ADR por módulo |
+| C-43 | Modelo comercial de comunicaciones | H-54 | Por tenant, sí; por empresa, añade columnas. La cuota no está en el DBML | **DECISIÓN ABIERTA** DA-18 (= D-13) + ADR |
+| C-44 | Completar `mensajes` | H-55 | No: añade tres columnas | ADR (técnico), con revisión de 07-notifications |
 
 ## 3. Detalle
 
@@ -191,7 +194,7 @@ Los otros dos bloqueantes (H-11 y H-12) no necesitan una regla nueva, sino aprob
 ### C-11. Alcance de empresa en membresías e invitaciones
 
 - **Tablas:** `plataforma.membresias_tenant`, `plataforma.invitaciones` y dos tablas nuevas.
-- **Problema:** No hay dónde guardar las empresas de una membresía (H-12, BLOQUEANTE); La invitación no lleva alcance de empresa (H-50, ALTA).
+- **Problema:** No hay dónde guardar las empresas de una membresía (H-12, BLOQUEANTE); La invitación no lleva alcance de empresa (H-50, BLOQUEANTE).
 - **Compatible con el DBML:** No: añade columnas y dos tablas.
 - **Requiere:** ADR (amplía ADR-008). La regla de negocio sigue en D-11.
 
@@ -215,7 +218,7 @@ Los otros dos bloqueantes (H-11 y H-12) no necesitan una regla nueva, sino aprob
 ### C-13. Catálogo de permisos y autor de la asignación
 
 - **Tablas:** `plataforma.permisos`, `rol_permisos`, `membresia_roles`.
-- **Problema:** `permisos` frente al catálogo en código (H-14, MEDIA); La asignación de rol no guarda quién la hizo (H-15, ALTA).
+- **Problema:** `permisos` frente al catálogo en código (H-14, MEDIA); La asignación de rol no guarda quién la hizo (H-15, BLOQUEANTE).
 - **Compatible con el DBML:** Parcial: añade una columna.
 - **Requiere:** ADR (amplía ADR-008).
 
@@ -277,7 +280,7 @@ Los otros dos bloqueantes (H-11 y H-12) no necesitan una regla nueva, sino aprob
 
 ### C-18. Estados y tipos
 
-- **Tablas:** 12 columnas documentadas y 93 sin documentar.
+- **Tablas:** 12 columnas documentadas y 99 sin documentar.
 - **Problema:** Estados y tipos como texto libre (H-23, MEDIA).
 - **Compatible con el DBML:** Sí para las documentadas.
 - **Requiere:** ADR (técnico) para las documentadas; **DECISIÓN ABIERTA** DA-6 para el resto.
@@ -525,11 +528,39 @@ Al no haber datos previos, no crear las columnas antiguas:
 
 **Cambio propuesto:** No crear nada ahora. Cada módulo propone su ADR al llegar su fase, con el plazo de conservación de IP y cargas de webhook. Nómina y CRM siguen fuera (P9 y P10).
 
+### C-43. Modelo comercial de comunicaciones
+
+- **Tablas:** `comunicaciones.tarifas_comunicacion`, `paquetes_comunicacion`, `consumos_comunicacion`, `compras_paquete_comunicacion`.
+- **Problema:** Modelo comercial de comunicaciones sin decidir (D-13) (H-54, BLOQUEANTE).
+- **Compatible con el DBML:** Por tenant, sí; por empresa, añade columnas. La cuota no está en el DBML.
+- **Requiere:** **DECISIÓN ABIERTA** DA-18 (= D-13) + ADR.
+
+**Cambio propuesto:**
+
+**No se decide aquí.** Interino: no migrar estas tablas.
+
+1. Si se cobra por tenant: se quedan como están, más los cambios técnicos.
+2. Si se cobra por empresa: añadir `empresa_id bigint` con FK compuesta a `consumos_comunicacion` y `compras_paquete_comunicacion`, y decidir si las tarifas también varían por empresa.
+3. En ambos casos, definir dónde se guarda la cuota.
+
+### C-44. Completar `mensajes`
+
+- **Tablas:** `comunicaciones.mensajes`.
+- **Problema:** `mensajes` no puede guardar el `NotificationMessage` del contrato (H-55, BLOQUEANTE).
+- **Compatible con el DBML:** No: añade tres columnas.
+- **Requiere:** ADR (técnico), con revisión de 07-notifications.
+
+**Cambio propuesto:**
+
+1. Añadir `intentos integer NOT NULL DEFAULT 0` y `tipo_evento text NOT NULL`, el mismo nombre que usa `preferencias_notificacion`.
+2. Añadir `entregado_en timestamptz` para `deliveredAt` y dejar `recibido_en` para mensajes entrantes.
+3. `retryable` se calcula; no se guarda.
+
 ## 4. Qué se puede hacer tras aprobar los cambios técnicos
 
 1. **P1 sin auth:** `tenants`, `configuraciones_tenant`, `usuarios`, `membresias_tenant`, roles y permisos, con C-1, C-2, C-4, C-5, C-10, C-11, C-13, C-15, C-40.
-2. **Auth:** cuando se cierre ADR-004 (DA-2).
-3. **P2:** catálogo de planes y precios ya; suscripciones, tras DA-1.
+2. **Auth:** cuando se cierre ADR-004 (DA-2). **Correo transaccional (P1):** `canales_comunicacion`, `plantillas_mensaje`, `preferencias_notificacion` y `mensajes`, con C-44, C-16 y C-22.
+3. **P2:** catálogo de planes y precios ya; suscripciones, tras DA-1; tarifas, paquetes, compras y consumo de comunicaciones, tras DA-18 (D-13).
 4. **P3 en adelante:** cada módulo, con sus decisiones abiertas resueltas.
 
 ## 5. Por verificar en DB-01-001
