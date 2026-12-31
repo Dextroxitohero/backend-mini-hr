@@ -60,7 +60,8 @@ const DESCRIPTION_SCHEMA = {
   type: 'string',
   nullable: true,
   maxLength: ROLE_DESCRIPTION_MAX_LENGTH,
-  description: 'Sin caracteres de control, tampoco saltos de línea.',
+  description:
+    'Admite varias líneas y tabuladores, no otros caracteres de control.',
 } as const;
 
 /** Roles (contracts/API.md §11.2). Los de plataforma son de solo lectura. */

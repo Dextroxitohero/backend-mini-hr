@@ -33,7 +33,7 @@ El caso de uso no comprueba el nombre antes de escribir, porque otra petición p
 Las reglas y los `issue` son los de contracts/API.md §11.4. Además:
 
 - Si falta el cuerpo o no es un objeto, el error `invalid_type` va en el campo `body`.
-- Los caracteres de control se buscan después de recortar `name`: un tabulador o un salto de línea en los extremos se recorta, y en medio se rechaza. `description` no se recorta, así que no admite ninguno.
+- Los caracteres de control se buscan después de recortar `name`: un tabulador o un salto de línea en los extremos se recorta, y en medio se rechaza. `description` no se recorta y admite tabuladores y saltos de línea (LF y CR), que se guardan tal cual.
 - Un `PATCH` con `{}` pasa por las mismas comprobaciones y devuelve el rol sin guardar ni auditar nada.
 - `description` no aparece en la respuesta si el rol no tiene.
 - Un rol asignado solo a membresías suspendidas también está en uso.

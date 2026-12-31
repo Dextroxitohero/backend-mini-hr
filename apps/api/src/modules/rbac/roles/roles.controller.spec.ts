@@ -810,28 +810,58 @@ describe('/api/v1/roles (BE-05-005)', () => {
     });
 
     describe.each([
-      ['NUL', '\u0000'],
-      ['tabulador', '\t'],
-      ['salto de línea', '\n'],
-      ['U+001F', '\u001f'],
-      ['U+007F', '\u007f'],
-    ])('carácter de control %s', (_label, char) => {
+      ['NUL', '\u0000', false],
+      ['U+0008', '\u0008', false],
+      ['tabulador', '\t', true],
+      ['salto de línea', '\n', true],
+      ['U+000B', '\u000b', false],
+      ['U+000C', '\u000c', false],
+      ['retorno de carro', '\r', true],
+      ['U+000E', '\u000e', false],
+      ['U+001F', '\u001f', false],
+      ['U+007F', '\u007f', false],
+    ])('carácter de control %s', (_label, char, inDescription) => {
       it.each<[Method, string]>([
         ['POST', ''],
         ['PATCH', '/r-1'],
-      ])('%s lo rechaza en name y en description', async (method, path) => {
-        store.roles = [role('r-1')];
-        expect(await call(method, path, { name: `a${char}b` })).toEqual(
-          invalid(['name', 'invalid']),
-        );
-        for (const description of [`a${char}b`, `a${char}`]) {
-          expect(
-            await call(method, path, { name: 'Rol', description }),
-          ).toEqual(invalid(['description', 'invalid']));
-        }
-        expect(store.tenants).toEqual([]);
-      });
+      ])(
+        '%s: nunca en name; en description, según §11.4',
+        async (method, path) => {
+          store.roles = [role('r-1')];
+          expect(await call(method, path, { name: `a${char}b` })).toEqual(
+            invalid(['name', 'invalid']),
+          );
+          expect(store.tenants).toEqual([]);
+          const description = `a${char}b${char}`;
+          const res = await call(method, path, { description, name: 'Rol' });
+          if (inDescription) expect(res.body).toMatchObject({ description });
+          else expect(res).toEqual(invalid(['description', 'invalid']));
+        },
+      );
     });
+
+    it.each<[Method, string, number]>([
+      ['POST', '', 201],
+      ['PATCH', '/r-1', 200],
+    ])(
+      '%s guarda tal cual una descripción de varias líneas',
+      async (method, path, status) => {
+        store.roles = [role('r-1')];
+        const description = '\tTurnos:\r\n\t- noche\n\t- día\r\n';
+        const body = { name: 'Rol', description };
+        expect(await call(method, path, body)).toMatchObject({
+          status,
+          body: { description },
+        });
+        // Un carácter admitido no deja pasar otro que no lo está.
+        expect(
+          await call(method, path, {
+            name: 'Rol',
+            description: `${description}\u0000`,
+          }),
+        ).toEqual(invalid(['description', 'invalid']));
+      },
+    );
 
     it('los espacios se recortan antes de buscar caracteres de control', async () => {
       store.roles = [role('r-1')];

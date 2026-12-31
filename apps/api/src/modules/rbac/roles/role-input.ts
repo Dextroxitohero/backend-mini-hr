@@ -151,13 +151,14 @@ function readDescription(
   if (lengthOf(value) > ROLE_DESCRIPTION_MAX_LENGTH) {
     issues.push({ field: 'description', issue: 'too_long' });
   }
-  if (hasControlCharacter(value)) {
+  // Admite varias líneas y tabuladores.
+  if (hasControlCharacter(value.replace(/[\t\n\r]/g, ''))) {
     issues.push({ field: 'description', issue: 'invalid' });
   }
   return value;
 }
 
-/** U+0000–U+001F y U+007F (§11.4); incluye tabuladores y saltos de línea. */
+/** U+0000–U+001F y U+007F (§11.4). */
 const hasControlCharacter = (text: string): boolean =>
   [...text].some((char) => char <= '\u001f' || char === '\u007f');
 
