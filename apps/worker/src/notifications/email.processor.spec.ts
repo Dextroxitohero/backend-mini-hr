@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import type { DefaultJobOptions, JobsOptions, Queue } from 'bullmq';
@@ -13,6 +13,7 @@ import {
   ResendEmailSender,
   UnavailableTemplateRenderer,
   emailJobOptions,
+  emailMessageKey,
 } from '@app/notifications';
 import type {
   EmailJobRequest,
@@ -27,9 +28,10 @@ import { EmailProcessor } from './email.processor';
 
 const OTP = randomBytes(8).toString('hex');
 const TO = 'persona.privada@example.invalid';
+const TTL_MS = 900_000;
 const CONTEXT = { requestId: 'req-correo-1', tenantId: 'tenant-1' };
 const welcome: EmailJobRequest = {
-  idempotencyKey: 'welcome/3f6c',
+  idempotencyKey: randomUUID(),
   to: TO,
   template: 'welcome',
   templateVersion: 2,
@@ -37,10 +39,13 @@ const welcome: EmailJobRequest = {
 };
 const otpEmail: EmailJobRequest = {
   ...welcome,
-  idempotencyKey: 'otp/3f6c',
+  idempotencyKey: randomUUID(),
   template: 'otp',
   secrets: { otp: OTP },
 };
+/** Id del job (y clave del proveedor) en el tenant de `CONTEXT`. */
+const idOf = (request: EmailJobRequest) =>
+  emailMessageKey(CONTEXT.tenantId, request.idempotencyKey);
 const SENT: EmailSendResult = {
   providerMessageId: 'email-1',
   simulated: false,
@@ -141,9 +146,13 @@ describe('EmailProcessor', () => {
     );
     const dlq = memoryQueue(`${EMAIL_QUEUE}.dlq`);
     const processor = new EmailProcessor(dlq.queue, sender, renderer);
-    const producer = new EmailQueueProducer(email.queue);
-    const enqueue = (request: EmailJobRequest) =>
-      RequestContext.run(CONTEXT, () => producer.enqueue(request));
+    const producer = new EmailQueueProducer(email.queue, {
+      ttlMs: TTL_MS,
+    });
+    const enqueue = (request: EmailJobRequest, tenantId = CONTEXT.tenantId) =>
+      RequestContext.run({ ...CONTEXT, tenantId }, () =>
+        producer.enqueue(request),
+      );
 
     /** Un intento, con lo que BullMQ guarda y los eventos que emite. */
     async function attempt(job: StoredJob): Promise<number | undefined> {
@@ -188,7 +197,7 @@ describe('EmailProcessor', () => {
 
     async function deliver(request: EmailJobRequest) {
       await enqueue(request);
-      return run(request.idempotencyKey);
+      return run(idOf(request));
     }
     const deadLetters = () =>
       [...dlq.jobs.values()].map((job) => job.data as DeadLetterPayload);
@@ -228,7 +237,7 @@ describe('EmailProcessor', () => {
         subject: 'otp v2',
         html: `<p>Ana ${OTP}</p>`,
         text: `Ana ${OTP}`,
-        idempotencyKey: otpEmail.idempotencyKey,
+        idempotencyKey: idOf(otpEmail),
       });
       expect(job.state).toBe('completed');
       expect(delays).toEqual([]);
@@ -274,7 +283,7 @@ describe('EmailProcessor', () => {
       expect(deadLetters()).toEqual([
         expect.objectContaining({
           ...CONTEXT,
-          originalJobId: welcome.idempotencyKey,
+          originalJobId: idOf(welcome),
           attemptsMade: 5,
           maxAttempts: 5,
           failedReason: expect.stringMatching(
@@ -364,18 +373,76 @@ describe('EmailProcessor', () => {
       await enqueue(welcome);
       await enqueue(welcome);
       expect(email.jobs.size).toBe(1);
-      await run(welcome.idempotencyKey);
+      await run(idOf(welcome));
       await enqueue(welcome);
       expect(email.jobs.size).toBe(1);
-      expect(email.jobs.get(welcome.idempotencyKey)!.state).toBe('completed');
+      expect(email.jobs.get(idOf(welcome))!.state).toBe('completed');
       expect(sender.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('el mismo UUID en dos tenants envía dos correos con claves distintas', async () => {
+      const sender = new FakeSender();
+      const { enqueue, run, email } = setup(sender);
+      await enqueue(welcome);
+      await enqueue(welcome, 'tenant-2');
+      const ids = [...email.jobs.keys()];
+      for (const id of ids) await run(id);
+      expect(
+        sender.send.mock.calls.map(([message]) => message.idempotencyKey),
+      ).toEqual([
+        `tenant-1/${welcome.idempotencyKey}`,
+        `tenant-2/${welcome.idempotencyKey}`,
+      ]);
     });
 
     it('otra clave sí crea otro job', async () => {
       const { enqueue, email } = setup();
       await enqueue(welcome);
-      await enqueue({ ...welcome, idempotencyKey: 'welcome/otro' });
+      await enqueue({ ...welcome, idempotencyKey: randomUUID() });
       expect(email.jobs.size).toBe(2);
+    });
+  });
+
+  describe('caducidad', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['justo al vencer', TTL_MS, 'failed'],
+      ['un ms antes', TTL_MS - 1, 'completed'],
+    ])('%s: el job queda %3$s', async (_name, elapsed, state) => {
+      const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const sender = new FakeSender();
+      const renderer = new FakeRenderer();
+      const { enqueue, run, deadLetters } = setup(sender, renderer);
+      await enqueue(otpEmail);
+      clock.mockReturnValue(now + elapsed);
+      const { job, delays } = await run(idOf(otpEmail));
+
+      const sent = state === 'completed' ? 1 : 0;
+      expect(job.state).toBe(state);
+      expect(delays).toEqual([]);
+      expect(renderer.render).toHaveBeenCalledTimes(sent);
+      expect(sender.send).toHaveBeenCalledTimes(sent);
+      expect(deadLetters()).toHaveLength(1 - sent);
+      if (!sent) expect(job.failedReason).toMatch(/^expired:/);
+      expect(JSON.stringify([job, deadLetters(), lines])).not.toContain(OTP);
+    });
+
+    it('si vence entre reintentos no vuelve a enviar', async () => {
+      const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const sender = failing(new EmailSendError('timeout'));
+      const { enqueue, attempt, email } = setup(sender);
+      await enqueue(otpEmail);
+      const job = email.jobs.get(idOf(otpEmail))!;
+      await attempt(job);
+      clock.mockReturnValue(now + TTL_MS);
+      await expect(attempt(job)).resolves.toBeUndefined();
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(job.failedReason).toMatch(/^expired:/);
     });
   });
 
@@ -435,7 +502,7 @@ describe('EmailProcessor', () => {
         failing(new EmailSendError('timeout')),
       );
       await enqueue(otpEmail);
-      const job = email.jobs.get(otpEmail.idempotencyKey)!;
+      const job = email.jobs.get(idOf(otpEmail))!;
       await attempt(job);
       expect(JSON.stringify(job.data)).toContain(OTP);
       await attempt(job);
@@ -444,17 +511,36 @@ describe('EmailProcessor', () => {
       expect(lines.join()).not.toContain(OTP);
     });
 
-    it('la conciliación tampoco los lleva a la DLQ', async () => {
+    it('la conciliación los borra del job y tampoco los lleva a la DLQ', async () => {
       const { enqueue, email, processor, deadLetters } = setup();
       await enqueue(otpEmail);
       // Caída entre `moveToFailed` y el evento `failed`.
-      const job = email.jobs.get(otpEmail.idempotencyKey)!;
+      const job = email.jobs.get(idOf(otpEmail))!;
       job.state = 'failed';
       job.failedReason = 'timeout: x';
       await processor.deadLetter.reconcile(email.queue);
       expect(deadLetters()).toHaveLength(1);
-      expect(JSON.stringify(deadLetters())).not.toContain(OTP);
+      expect(JSON.stringify([deadLetters(), job.data])).not.toContain(OTP);
     });
+
+    it.each(['error', 'duplicate'])(
+      'se borran aunque la escritura en la DLQ dé %s',
+      async (outcome) => {
+        const { enqueue, email, dlq, processor } = setup();
+        await enqueue(otpEmail);
+        const job = email.jobs.get(idOf(otpEmail))!;
+        job.finishedOn = Date.now();
+        if (outcome === 'error') {
+          dlq.queue.add.mockRejectedValueOnce(new Error('caído'));
+        } else {
+          await dlq.queue.add('x', {}, { jobId: `dl-${job.id}` });
+        }
+        await expect(
+          processor.onFailed(job, new EmailSendError('timeout')),
+        ).resolves.toBe(outcome);
+        expect(JSON.stringify(job.data)).not.toContain(OTP);
+      },
+    );
 
     it('un replay de un correo con secretos falla sin enviar; sin ellos, envía', async () => {
       const sender = failing(
@@ -468,23 +554,48 @@ describe('EmailProcessor', () => {
 
       const replay = async (key: string) =>
         run(await processor.deadLetter.replay(key, email.queue));
-      const withSecrets = await replay(otpEmail.idempotencyKey);
+      const withSecrets = await replay(idOf(otpEmail));
       expect(withSecrets.job.failedReason).toMatch(/^not_replayable:/);
       expect(withSecrets.job.attemptsMade).toBe(1);
       expect(sender.send).not.toHaveBeenCalled();
 
-      const without = await replay(welcome.idempotencyKey);
+      const without = await replay(idOf(welcome));
       expect(without.job.state).toBe('completed');
       // El id del job cambia; la clave que recibe el proveedor, no.
-      expect(sender.send.mock.calls[0][0].idempotencyKey).toBe(
-        welcome.idempotencyKey,
-      );
+      expect(sender.send.mock.calls[0][0].idempotencyKey).toBe(idOf(welcome));
     });
+
+    it.each(['completed', 'failed'])(
+      'el borrado se reintenta tras un job %s',
+      async (state) => {
+        const { enqueue, email, processor } = setup();
+        await enqueue(otpEmail);
+        const job = email.jobs.get(idOf(otpEmail))!;
+        job.finishedOn = Date.now();
+        const stored = jest.fn();
+        // Como BullMQ: cambia `job.data` aunque Redis falle.
+        const updateData = jest.fn(function (this: Job, data: unknown) {
+          this.data = data;
+          if (updateData.mock.calls.length < 3) {
+            return Promise.reject(new Error('caído'));
+          }
+          stored(data);
+          return Promise.resolve();
+        });
+        job.updateData = updateData;
+        await (state === 'completed'
+          ? processor.onCompleted(job)
+          : processor.onFailed(job, new EmailSendError('timeout')));
+        expect(stored).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(stored.mock.calls)).not.toContain(OTP);
+        expect(lines.join()).not.toContain('No se pudieron borrar');
+      },
+    );
 
     it('si no se pueden borrar tras el envío, se registra y no se propaga', async () => {
       const { enqueue, email, processor } = setup();
       await enqueue(otpEmail);
-      const job = email.jobs.get(otpEmail.idempotencyKey)!;
+      const job = email.jobs.get(idOf(otpEmail))!;
       job.updateData = () =>
         Promise.reject(new Error('redis://u:clave-sintetica@h caído'));
       await expect(processor.onCompleted(job)).resolves.toBeUndefined();

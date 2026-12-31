@@ -825,9 +825,12 @@ describe('DeadLetterQueue.reconcile (BE-01-FIX-03)', () => {
 });
 
 describe('DeadLetterQueue con sanitizeData (BE-07-002)', () => {
-  const sanitizeData = () => ({ limpio: true });
+  const CLEAN = { limpio: true };
+  // Como el contrato: el mismo objeto si no hay nada que quitar.
+  const sanitizeData = (data: unknown) =>
+    (data as { limpio?: boolean }).limpio ? data : CLEAN;
 
-  it('guarda los datos saneados al mover y al conciliar, sin tocar el job', async () => {
+  it('guarda los datos saneados al mover y al conciliar; mover no toca el job', async () => {
     const queue = new FakeQueue('email.dlq');
     const dlq = new DeadLetterQueue(queue as never, { sanitizeData });
     const failed = job();
@@ -841,5 +844,53 @@ describe('DeadLetterQueue con sanitizeData (BE-07-002)', () => {
     expect(stored.map((entry) => entry.originalJobId)).toEqual(['42', '43']);
     for (const entry of stored) expect(entry.data).toEqual({ limpio: true });
     expect(failed.data).toEqual({ to: 'persona@example.test' });
+  });
+
+  it.each([
+    ['sin entrada en la DLQ', false, { moved: 1, duplicate: 0, errors: 0 }],
+    ['ya en la DLQ', true, { moved: 0, duplicate: 1, errors: 0 }],
+  ])(
+    'la conciliación limpia el job original (%s), una sola vez',
+    async (_name, inDlq, expected) => {
+      const queue = new FakeQueue('email.dlq');
+      const dlq = new DeadLetterQueue(queue as never, { sanitizeData });
+      const source = new FakeQueue('email');
+      const original = source.seedFailed('43');
+      if (inDlq) await queue.add('x', CLEAN, { jobId: 'dl-43' });
+      const updateData = jest.spyOn(original, 'updateData');
+
+      expect(await dlq.reconcile(source as never)).toMatchObject(expected);
+      expect(original.data).toEqual(CLEAN);
+      await dlq.reconcile(source as never);
+      expect(updateData).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('limpia el original aunque falle la DLQ; si falla la limpieza, cuenta el error y sigue', async () => {
+    const queue = new FakeQueue('email.dlq');
+    const dlq = new DeadLetterQueue(queue as never, { sanitizeData });
+    const source = new FakeQueue('email');
+    const first = source.seedFailed('1');
+    const second = source.seedFailed('2');
+    jest.spyOn(queue, 'add').mockRejectedValueOnce(new Error('caído'));
+    jest.spyOn(first, 'updateData').mockRejectedValueOnce(new Error('caído'));
+
+    // Primero el más reciente: '2' falla en la DLQ y '1' al limpiar.
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      scanned: 2,
+      moved: 1,
+      errors: 2,
+    });
+    expect(second.data).toEqual(CLEAN);
+    expect(await dlq.reconcile(source as never)).toMatchObject({ errors: 0 });
+    expect(first.data).toEqual(CLEAN);
+  });
+
+  it('sin sanitizeData no toca el original (caso negativo)', async () => {
+    const source = new FakeQueue('email');
+    const original = source.seedFailed('43');
+    const updateData = jest.spyOn(original, 'updateData');
+    await dlqFor(new FakeQueue('email.dlq')).reconcile(source as never);
+    expect(updateData).not.toHaveBeenCalled();
   });
 });

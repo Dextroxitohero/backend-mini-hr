@@ -1,5 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { BullModule, getQueueToken } from '@nestjs/bullmq';
-import type { DynamicModule, Provider } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
+import type { DynamicModule, FactoryProvider, Provider } from '@nestjs/common';
+import { JsonLogger } from '@app/common';
 import { DEFAULT_JOB_OPTIONS } from './job-policy';
 import { QueueModule } from './queue.module';
 
@@ -35,6 +38,65 @@ describe('QueueModule', () => {
       );
     } finally {
       register.mockRestore();
+    }
+  });
+
+  it.each(['reports', { name: 'reports' }])(
+    'una cola sin jobOptions (%j) conserva la política general de forRoot',
+    (registration) => {
+      const register = jest.spyOn(BullModule, 'registerQueue');
+      const root = jest.spyOn(BullModule, 'forRoot');
+      try {
+        QueueModule.registerQueue(registration);
+        // Con `defaultJobOptions` propias, las de `forRoot` no se aplicarían.
+        expect(register).toHaveBeenCalledWith(
+          { name: 'reports' },
+          { name: 'reports.dlq' },
+        );
+        QueueModule.forRoot({ redisUrl: 'redis://127.0.0.1:6379/0' });
+        expect(root).toHaveBeenCalledWith(
+          expect.objectContaining({ defaultJobOptions: DEFAULT_JOB_OPTIONS }),
+        );
+      } finally {
+        register.mockRestore();
+        root.mockRestore();
+      }
+    },
+  );
+
+  it('los errores de cada Queue van al log JSON, saneados, y no a consola', () => {
+    const module = QueueModule.registerQueue('email', 'reports');
+    const [listeners] = module.providers as FactoryProvider[];
+    const names = ['email', 'email.dlq', 'reports', 'reports.dlq'];
+    expect(listeners.inject).toEqual(names.map((name) => getQueueToken(name)));
+
+    const lines: string[] = [];
+    const consoleError = jest.spyOn(console, 'error').mockImplementation();
+    Logger.overrideLogger(
+      new JsonLogger({
+        service: 'worker',
+        levels: ['error'],
+        write: (line) => lines.push(line),
+      }),
+    );
+    try {
+      const queues = names.map((name) =>
+        Object.assign(new EventEmitter(), { name }),
+      );
+      listeners.useFactory(...queues);
+      for (const queue of queues) {
+        // Sin listener, `emit('error')` lanzaría.
+        queue.emit('error', new Error('redis://u:clave-sintetica@h caído'));
+      }
+      expect(
+        lines.map((line) => (JSON.parse(line) as { queue: string }).queue),
+      ).toEqual(names);
+      expect(lines.join()).toContain('Error de Redis en una cola');
+      expect(lines.join()).not.toContain('clave-sintetica');
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      Logger.overrideLogger(['log', 'error', 'warn', 'debug', 'verbose']);
     }
   });
 

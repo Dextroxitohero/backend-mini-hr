@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { RequestContext } from '@app/common';
 import { workerConfigSchema } from '@app/config';
 import { exponentialRetryDelays, wrapJobData } from '@app/queue';
@@ -6,11 +7,12 @@ import {
   EMAIL_JOB_NAME,
   EMAIL_QUEUE,
   EmailQueueProducer,
+  MAX_EMAIL_TTL_MS,
   emailJobOptions,
 } from './email-queue';
 
 const request: EmailJobRequest = {
-  idempotencyKey: 'welcome/3f6c',
+  idempotencyKey: randomUUID(),
   to: 'persona@example.invalid',
   template: 'welcome',
   templateVersion: 1,
@@ -49,24 +51,87 @@ describe('emailJobOptions', () => {
 });
 
 describe('EmailQueueProducer', () => {
+  const NOW = Date.UTC(2026, 11, 31, 12, 0, 0);
+  const TTL_MS = 600_000;
+  const at = (ms: number) => new Date(NOW + ms).toISOString();
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   function setup() {
     const add = jest.fn().mockResolvedValue({ id: request.idempotencyKey });
     return {
       add,
-      producer: new EmailQueueProducer({ add, name: EMAIL_QUEUE }),
+      producer: new EmailQueueProducer(
+        { add, name: EMAIL_QUEUE },
+        { ttlMs: TTL_MS },
+      ),
     };
   }
 
-  it('encola con el contexto del request y jobId = clave idempotente', async () => {
+  it('encola con el contexto, el plazo por defecto y jobId = tenant + UUID', async () => {
     const { add, producer } = setup();
     const context = { requestId: 'req-1', tenantId: 'tenant-1' };
     await RequestContext.run(context, () => producer.enqueue(request));
     expect(add).toHaveBeenCalledTimes(1);
     expect(add).toHaveBeenCalledWith(
       EMAIL_JOB_NAME,
-      wrapJobData(request, context),
-      { jobId: request.idempotencyKey },
+      wrapJobData({ ...request, expiresAt: at(TTL_MS) }, context),
+      { jobId: `tenant-1/${request.idempotencyKey}` },
     );
+  });
+
+  it('el mismo UUID en dos tenants son dos jobs; el tenant sale del contexto', async () => {
+    const { add, producer } = setup();
+    for (const tenantId of ['tenant-1', 'tenant-2', null]) {
+      await RequestContext.run({ requestId: 'req-1', tenantId }, () =>
+        producer.enqueue(request),
+      );
+    }
+    const calls = add.mock.calls as [string, unknown, { jobId: string }][];
+    expect(calls.map(([, , opts]) => opts.jobId)).toEqual([
+      `tenant-1/${request.idempotencyKey}`,
+      `tenant-2/${request.idempotencyKey}`,
+      request.idempotencyKey,
+    ]);
+  });
+
+  it('una clave que no es un UUID: error sin el valor y sin encolar', async () => {
+    const { add, producer } = setup();
+    const error: unknown = await producer
+      .enqueue({ ...request, idempotencyKey: 'clave-privada' })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: 'invalid_job' });
+    expect((error as Error).message).not.toContain('clave-privada');
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('respeta la fecha límite propia, hasta 24 h', async () => {
+    const { add, producer } = setup();
+    for (const expiresAt of [at(1), at(MAX_EMAIL_TTL_MS)]) {
+      await producer.enqueue({ ...request, expiresAt });
+      expect(add).toHaveBeenLastCalledWith(
+        EMAIL_JOB_NAME,
+        expect.objectContaining({ payload: { ...request, expiresAt } }),
+        expect.anything(),
+      );
+    }
+  });
+
+  it.each([
+    ['ya vencida', at(0), 'expired'],
+    ['a más de 24 h', at(MAX_EMAIL_TTL_MS + 1), 'invalid_job'],
+    ['con otro formato', 'mañana', 'invalid_job'],
+  ])('no encola con una fecha límite %s', async (_name, expiresAt, code) => {
+    const { add, producer } = setup();
+    await expect(
+      producer.enqueue({ ...request, expiresAt }),
+    ).rejects.toMatchObject({ code });
+    expect(add).not.toHaveBeenCalled();
   });
 
   it('no encola unos datos no válidos', async () => {

@@ -6,6 +6,8 @@ import {
   EmailSendError,
   EmailSender,
   EmailTemplateRenderer,
+  emailMessageKey,
+  isEmailJobExpired,
   parseEmailJob,
   withoutEmailSecrets,
 } from '@app/notifications';
@@ -21,7 +23,8 @@ import {
   InjectDeadLetterQueue,
   sanitizeError,
 } from '@app/queue';
-import type { FailedEventOutcome } from '@app/queue';
+import type { FailedEventOutcome, JobContext } from '@app/queue';
+import { removeSecrets } from './remove-secrets';
 
 /** Fallo que BullMQ no reintenta. `message` empieza por `code`. */
 export class PermanentEmailError extends UnrecoverableError {
@@ -51,9 +54,13 @@ export class EmailProcessor extends DeadLetterProcessor<
     super(new DeadLetterQueue(dlq, { sanitizeData: withoutEmailSecrets }));
   }
 
-  protected async handle(payload: unknown): Promise<EmailSendResult> {
+  protected async handle(
+    payload: unknown,
+    _job: Job,
+    { tenantId }: JobContext,
+  ): Promise<EmailSendResult> {
     try {
-      return await this.deliver(payload);
+      return await this.deliver(payload, tenantId);
     } catch (error) {
       if (error instanceof PermanentEmailError) throw error;
       const failure = asSendError(error, 'unexpected');
@@ -63,14 +70,19 @@ export class EmailProcessor extends DeadLetterProcessor<
     }
   }
 
-  private async deliver(payload: unknown): Promise<EmailSendResult> {
+  private async deliver(
+    payload: unknown,
+    tenantId: string | null,
+  ): Promise<EmailSendResult> {
     const job = parseEmailJob(payload);
+    // Antes que `secretsRemoved`: el repaso también los borra al caducar.
+    if (isEmailJobExpired(job)) throw new EmailSendError('expired');
     if (job.secretsRemoved) throw new EmailSendError('not_replayable');
 
     const result = await this.sender.send({
       to: job.to,
       ...this.render(job),
-      idempotencyKey: job.idempotencyKey,
+      idempotencyKey: emailMessageKey(tenantId, job.idempotencyKey),
     });
     if (result.simulated) {
       // `provider_unavailable` es reintentable cuando lo da un 5xx; aquí no hay
@@ -96,7 +108,10 @@ export class EmailProcessor extends DeadLetterProcessor<
     }
   }
 
-  /** El job completado se conserva 24 h para deduplicar; sus secretos, no. */
+  /**
+   * El job completado se conserva 24 h para deduplicar; sus secretos, no. Si
+   * aquí no se pueden borrar, lo hace `EmailSecretsSweeper`.
+   */
   @OnWorkerEvent('completed')
   async onCompleted(job: Job): Promise<void> {
     try {
@@ -137,9 +152,4 @@ function asSendError(
   return error instanceof EmailSendError
     ? error
     : new EmailSendError(fallback, { reason: sanitizeError(error).errorName });
-}
-
-async function removeSecrets(job: Job): Promise<void> {
-  const data = withoutEmailSecrets(job.data);
-  if (data !== job.data) await job.updateData(data);
 }

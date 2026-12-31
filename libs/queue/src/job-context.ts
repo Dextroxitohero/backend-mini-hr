@@ -181,8 +181,17 @@ export class JobProducer<T = unknown> {
     private readonly deps: JobContextDeps = {},
   ) {}
 
-  enqueue(name: string, payload: T, opts?: JobsOptions): Promise<Job> {
-    const envelope = wrapJobData(payload, captureJobContext(this.deps));
-    return this.queue.add(name, envelope, opts);
+  /** `opts` puede depender del contexto que viaja en el sobre (p. ej. `jobId`). */
+  enqueue(
+    name: string,
+    payload: T,
+    opts?: JobsOptions | ((context: JobContext) => JobsOptions),
+  ): Promise<Job> {
+    const context = captureJobContext(this.deps);
+    return this.queue.add(
+      name,
+      wrapJobData(payload, context),
+      typeof opts === 'function' ? opts(context) : opts,
+    );
   }
 }

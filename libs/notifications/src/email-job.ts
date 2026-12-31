@@ -1,3 +1,4 @@
+import { parseInstant } from '@app/common';
 import { isJobEnvelope, redactSecrets } from '@app/queue';
 import { isRecipient } from './email-sender';
 import { EmailSendError } from './email-send-error';
@@ -7,9 +8,8 @@ type Values = Readonly<Record<string, string>>;
 /** Lo que pide quien encola un correo. */
 export interface EmailJobRequest {
   /**
-   * Identifica el mensaje: es el `jobId` y la clave que recibe el proveedor.
-   * Única en toda la cola, también entre tenants (p. ej. el UUID del mensaje),
-   * y sin datos personales: aparece en los logs.
+   * UUID (v4 o v7) del mensaje. Junto con el tenant del contexto forma el
+   * `jobId` y la clave que recibe el proveedor (`emailMessageKey`).
    */
   readonly idempotencyKey: string;
   readonly to: string;
@@ -22,10 +22,17 @@ export interface EmailJobRequest {
    * nunca llegan a la DLQ.
    */
   readonly secrets?: Values;
+  /**
+   * Instante UTC desde el que ya no se envía; como mucho, 24 h después de
+   * encolar. En un OTP o un token, cuando venza el código. Si falta, se usa el
+   * plazo de la cola (`EMAIL_QUEUE_TTL_MS`).
+   */
+  readonly expiresAt?: string;
 }
 
 /** Datos del job en Redis. */
 export interface EmailJobPayload extends EmailJobRequest {
+  readonly expiresAt: string;
   /** Tenía secretos y ya se borraron: no se puede volver a enviar. */
   readonly secretsRemoved?: true;
 }
@@ -38,9 +45,10 @@ const FIELDS = new Set([
   'variables',
   'secrets',
   'secretsRemoved',
+  'expiresAt',
 ]);
-// Límites de BullMQ para un `jobId`: sin `:` y no puede ser un entero.
-const JOB_KEY = /^(?!\d+$)[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const UUID_V4_OR_V7 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TEMPLATE = /^[a-z][a-z0-9-]{0,63}$/;
 const VARIABLE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const SECRET_VARIABLE =
@@ -69,6 +77,14 @@ function parseValues(value: unknown, field: string): Values {
   return Object.fromEntries(entries) as Values;
 }
 
+function parseExpiresAt(value: unknown): string {
+  try {
+    return parseInstant(value as string);
+  } catch {
+    throw invalid('expiresAt');
+  }
+}
+
 /** ¿Parece un secreto? Por el nombre, o por ser una URL con credenciales. */
 function looksSecret([name, text]: [string, string]): boolean {
   return (
@@ -87,7 +103,10 @@ export function parseEmailJob(data: unknown): EmailJobPayload {
     throw invalid('campos');
   }
   const { idempotencyKey, to, template, templateVersion } = data;
-  if (typeof idempotencyKey !== 'string' || !JOB_KEY.test(idempotencyKey)) {
+  if (
+    typeof idempotencyKey !== 'string' ||
+    !UUID_V4_OR_V7.test(idempotencyKey)
+  ) {
     throw invalid('idempotencyKey');
   }
   if (typeof to !== 'string' || !isRecipient(to)) {
@@ -114,14 +133,38 @@ export function parseEmailJob(data: unknown): EmailJobPayload {
     throw invalid('campos');
   }
   return {
-    idempotencyKey,
+    // El mismo UUID en mayúsculas es el mismo mensaje.
+    idempotencyKey: idempotencyKey.toLowerCase(),
     to,
     template,
     templateVersion: Number(templateVersion),
     variables,
+    expiresAt: parseExpiresAt(data.expiresAt),
     ...(secrets ? { secrets } : {}),
     ...(data.secretsRemoved ? { secretsRemoved: true } : {}),
   };
+}
+
+/**
+ * `jobId` y clave del proveedor: `<tenant>/<uuid>`, o solo el UUID sin tenant.
+ * Dos tenants con el mismo UUID no comparten correo. `/` no es válido en un
+ * tenant, y BullMQ no admite `:`.
+ */
+export function emailMessageKey(
+  tenantId: string | null,
+  idempotencyKey: string,
+): string {
+  return tenantId === null ? idempotencyKey : `${tenantId}/${idempotencyKey}`;
+}
+
+/** ¿Pasó ya su `expiresAt`? Unos datos no válidos no caducan: fallan antes. */
+export function isEmailJobExpired(data: unknown, now = Date.now()): boolean {
+  try {
+    const job = parseEmailJob(isJobEnvelope(data) ? data.payload : data);
+    return Date.parse(job.expiresAt) <= now;
+  } catch {
+    return false;
+  }
 }
 
 function payloadWithoutSecrets(payload: unknown): unknown {

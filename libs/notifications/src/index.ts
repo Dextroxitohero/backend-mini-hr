@@ -9,15 +9,21 @@ export type {
   EmailSendErrorDetails,
   EmailSendErrorKind,
 } from './email-send-error';
-export { parseEmailJob, withoutEmailSecrets } from './email-job';
+export {
+  emailMessageKey,
+  isEmailJobExpired,
+  parseEmailJob,
+  withoutEmailSecrets,
+} from './email-job';
 export type { EmailJobPayload, EmailJobRequest } from './email-job';
 export {
   EMAIL_JOB_NAME,
   EMAIL_QUEUE,
   EmailQueueProducer,
+  MAX_EMAIL_TTL_MS,
   emailJobOptions,
 } from './email-queue';
-export type { EmailRetryPolicy } from './email-queue';
+export type { EmailProducerOptions, EmailRetryPolicy } from './email-queue';
 export {
   EmailTemplateRenderer,
   UnavailableTemplateRenderer,

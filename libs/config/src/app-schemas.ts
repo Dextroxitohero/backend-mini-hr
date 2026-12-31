@@ -123,6 +123,13 @@ export const emailQueueConfigSchema = {
     description:
       'Espera (ms) antes del primer reintento de un correo; se duplica en cada reintento.',
   }),
+  EMAIL_QUEUE_TTL_MS: integer({
+    min: 60_000,
+    max: 86_400_000,
+    default: 900_000,
+    description:
+      'Plazo (ms) desde que se encola un correo sin fecha límite propia; al vencer ya no se envía y se borran sus secretos.',
+  }),
 } as const;
 
 /** El Worker no expone HTTP. Consume colas BullMQ en Redis (BE-01-010). */

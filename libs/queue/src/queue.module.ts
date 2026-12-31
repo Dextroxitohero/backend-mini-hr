@@ -1,12 +1,13 @@
-import { BullModule } from '@nestjs/bullmq';
-import { DynamicModule, Module } from '@nestjs/common';
-import type { DefaultJobOptions } from 'bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
+import { DynamicModule, Logger, Module } from '@nestjs/common';
+import type { DefaultJobOptions, Queue } from 'bullmq';
 import {
   deadLetterQueueName,
   assertQueueName,
   DEFAULT_JOB_OPTIONS,
 } from './job-policy';
 import { redisOptionsFromUrl } from './redis-options';
+import { sanitizeError } from './sanitize';
 
 export interface QueueModuleOptions {
   /** `REDIS_URL` validada por `@app/config`. */
@@ -19,6 +20,22 @@ export interface QueueModuleOptions {
 export interface QueueRegistration {
   readonly name: string;
   readonly jobOptions?: DefaultJobOptions;
+}
+
+const logger = new Logger('QueueModule');
+
+/** Sin listener `error`, BullMQ escribe los errores de Redis en `console`. */
+function logQueueErrors(...queues: Queue[]): true {
+  for (const queue of queues) {
+    queue.on('error', (error) =>
+      logger.error({
+        msg: 'Error de Redis en una cola',
+        queue: queue.name,
+        ...sanitizeError(error),
+      }),
+    );
+  }
+  return true;
 }
 
 /**
@@ -66,6 +83,13 @@ export class QueueModule {
     return {
       module: QueueModule,
       imports: [bull],
+      providers: [
+        {
+          provide: Symbol('QUEUE_ERROR_LISTENERS'),
+          useFactory: logQueueErrors,
+          inject: queues.map(({ name }) => getQueueToken(name)),
+        },
+      ],
       exports: [bull],
     };
   }

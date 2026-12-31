@@ -138,7 +138,9 @@ export interface MoveToDeadLetterOptions {
 export interface DeadLetterQueueOptions {
   /**
    * Quita de los datos del job (sobre incluido) lo que no debe guardarse en la
-   * DLQ. Se aplica en todas las vías: evento `failed` y conciliación.
+   * DLQ. Se aplica en todas las vías: evento `failed` y conciliación, que
+   * además lo quita del job original. Debe devolver el mismo objeto si no hay
+   * nada que quitar.
    */
   readonly sanitizeData?: (data: unknown) => unknown;
 }
@@ -169,7 +171,7 @@ export interface ReconcileReport {
   /** Jobs sin id o de otra cola. */
   readonly skipped: number;
   /**
-   * Jobs que no se pudieron escribir en la DLQ. Se repiten en el siguiente
+   * Jobs que no se pudieron escribir en la DLQ o limpiar. Se repiten en el siguiente
    * barrido (recientes) o en la siguiente vuelta (antiguos).
    */
   readonly errors: number;
@@ -458,6 +460,23 @@ export class DeadLetterQueue {
     } catch {
       report.errors += 1;
     }
+    try {
+      await this.sanitizeOriginal(job);
+    } catch {
+      report.errors += 1;
+    }
+  }
+
+  /**
+   * Quita del job fallido lo que no debe conservarse, esté o no ya en la DLQ:
+   * si el Worker cayó antes de hacerlo, esta es la vía que lo repara.
+   */
+  private async sanitizeOriginal(job: Job): Promise<void> {
+    const { sanitizeData } = this.options;
+    if (!sanitizeData) return;
+    const original = job.data as unknown;
+    const data = sanitizeData(original);
+    if (data !== original) await job.updateData(data);
   }
 
   async list(limit = 50): Promise<DeadLetterPayload[]> {

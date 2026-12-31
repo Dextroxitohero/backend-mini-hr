@@ -11,6 +11,7 @@ import {
 } from '@app/notifications';
 import { WorkerModule } from '../worker.module';
 import { EmailProcessor } from './email.processor';
+import { EmailSecretsSweeper } from './email-secrets.sweeper';
 
 // Sin Redis: Queue y Worker de BullMQ sustituidos por dobles.
 jest.mock('bullmq', () => {
@@ -19,6 +20,7 @@ jest.mock('bullmq', () => {
     close = jest.fn().mockResolvedValue(undefined);
     setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
     upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
+    getJobCountByTypes = jest.fn().mockResolvedValue(0);
   }
   return {
     ...jest.requireActual<object>('bullmq'),
@@ -114,13 +116,19 @@ describe('NotificationsModule en el Worker', () => {
     const get = <T>(token: unknown) =>
       moduleRef.get<T>(token as string, { strict: false });
 
-    const { opts } = get<Queue>(getQueueToken('email'));
+    const { opts, getJobCountByTypes } = get<{
+      opts: Queue['opts'];
+      getJobCountByTypes: jest.Mock;
+    }>(getQueueToken('email'));
     expect(opts.defaultJobOptions).toEqual({
       attempts: 3,
       backoff: { type: 'exponential', delay: 7_000 },
       removeOnComplete: { age: 86_400 },
       removeOnFail: { age: 14 * 86_400 },
     });
+    // El repaso de secretos usa esa cola y empieza al arrancar.
+    expect(get(EmailSecretsSweeper)).toBeInstanceOf(EmailSecretsSweeper);
+    expect(getJobCountByTypes).toHaveBeenCalled();
     const processor = get<EmailProcessor>(EmailProcessor);
     expect(processor.worker.name).toBe('email');
     expect(processor.deadLetter.name).toBe('email.dlq');

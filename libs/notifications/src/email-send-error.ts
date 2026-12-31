@@ -29,6 +29,7 @@ const ERRORS = {
   invalid_recipient: ['permanent', 'El destinatario del correo no es válido'],
   invalid_message: ['permanent', 'El mensaje de correo no es válido'],
   invalid_job: ['permanent', 'Los datos del job de correo no son válidos'],
+  expired: ['permanent', 'El correo caducó antes de enviarse'],
   not_replayable: [
     'permanent',
     'El job de correo ya no conserva los datos necesarios',

@@ -10,6 +10,7 @@ jest.mock('bullmq', () => {
     close = jest.fn().mockResolvedValue(undefined);
     setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
     upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
+    getJobCountByTypes = jest.fn().mockResolvedValue(0);
   }
   return {
     ...jest.requireActual<object>('bullmq'),

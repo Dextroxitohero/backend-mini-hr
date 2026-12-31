@@ -12,9 +12,10 @@ import {
 } from '@app/notifications';
 import { QueueModule } from '@app/queue';
 import { EmailProcessor } from './email.processor';
+import { EmailSecretsSweeper } from './email-secrets.sweeper';
 
 /**
- * Cola `email` con su processor, y `EmailSender` con el adaptador que indica la
+ * Cola `email` con su processor y el repaso de secretos, y `EmailSender` con el adaptador que indica la
  * configuración. En `production` sin clave o remitente, `register` lanza y el
  * Worker no arranca.
  */
@@ -48,6 +49,7 @@ export class NotificationsModule {
           useClass: UnavailableTemplateRenderer,
         },
         EmailProcessor,
+        EmailSecretsSweeper,
       ],
       exports: [EmailSender],
     };

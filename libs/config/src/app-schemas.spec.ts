@@ -65,6 +65,7 @@ describe('esquemas por app', () => {
       WORKER_SHUTDOWN_TIMEOUT_MS: 8_000,
       EMAIL_QUEUE_ATTEMPTS: 5,
       EMAIL_QUEUE_BACKOFF_MS: 5_000,
+      EMAIL_QUEUE_TTL_MS: 900_000,
     });
   });
 
@@ -145,12 +146,13 @@ describe('worker', () => {
   );
 });
 
-describe('worker: reintentos de la cola email', () => {
+describe('worker: cola email', () => {
   const env = { NODE_ENV: 'production', ...SYNTHETIC_SECRETS };
 
   it.each([
     ['EMAIL_QUEUE_ATTEMPTS', 1, 8],
     ['EMAIL_QUEUE_BACKOFF_MS', 1_000, 60_000],
+    ['EMAIL_QUEUE_TTL_MS', 60_000, 86_400_000],
   ] as const)('%s acepta solo enteros en %i..%i', (key, min, max) => {
     for (const good of [min, max]) {
       expect(

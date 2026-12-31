@@ -1,18 +1,24 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { wrapJobData } from '@app/queue';
-import { parseEmailJob, withoutEmailSecrets } from './email-job';
-import type { EmailJobRequest } from './email-job';
+import {
+  emailMessageKey,
+  isEmailJobExpired,
+  parseEmailJob,
+  withoutEmailSecrets,
+} from './email-job';
+import type { EmailJobPayload } from './email-job';
 import { EmailSendError } from './email-send-error';
 
 const otp = randomBytes(8).toString('hex');
-const request: EmailJobRequest = {
-  idempotencyKey: 'otp/3f6c',
+const request: EmailJobPayload = {
+  idempotencyKey: randomUUID(),
   to: 'persona.privada@example.invalid',
   template: 'otp',
   templateVersion: 1,
   variables: { firstName: 'Ana' },
   secrets: { otp },
+  expiresAt: '2026-12-31T12:00:00.000Z',
 };
 const context = { requestId: 'req-1', tenantId: 'tenant-1' };
 
@@ -43,9 +49,19 @@ describe('parseEmailJob', () => {
     ['clave vacía', { idempotencyKey: '' }],
     ['clave con ":"', { idempotencyKey: 'otp:1' }],
     ['clave entera', { idempotencyKey: '123' }],
-    ['clave entera negativa', { idempotencyKey: '-5' }],
+    ['clave que no es un UUID', { idempotencyKey: 'otp/3f6c' }],
+    ['UUID v1', { idempotencyKey: '7d444840-9dc0-11d1-b245-5ffdce74fad2' }],
+    [
+      'UUID con otra variante',
+      { idempotencyKey: '7d444840-9dc0-41d1-c245-5ffdce74fad2' },
+    ],
+    ['texto antes del UUID', { idempotencyKey: `x${randomUUID()}` }],
+    ['texto después del UUID', { idempotencyKey: `${randomUUID()}x` }],
+    ['sin fecha límite', { expiresAt: undefined }],
+    ['fecha límite sin UTC', { expiresAt: '2026-12-31T12:00:00-06:00' }],
+    ['fecha límite irreal', { expiresAt: '2026-02-30T12:00:00Z' }],
+    ['fecha límite numérica', { expiresAt: 1_798_718_400_000 }],
     ['clave con un correo', { idempotencyKey: 'a@example.invalid' }],
-    ['clave larga', { idempotencyKey: 'a'.repeat(129) }],
     ['plantilla no válida', { template: '../otp' }],
     ['versión no entera', { templateVersion: 1.5 }],
     ['versión cero', { templateVersion: 0 }],
@@ -71,6 +87,39 @@ describe('parseEmailJob', () => {
     });
   });
 
+  it('acepta un UUID v7 e iguala mayúsculas y minúsculas', () => {
+    const v7 = '01941f29-7c00-7aaa-9bbb-0123456789ab';
+    for (const idempotencyKey of [v7, v7.toUpperCase()]) {
+      expect(parseEmailJob({ ...request, idempotencyKey })).toMatchObject({
+        idempotencyKey: v7,
+      });
+    }
+  });
+
+  it('una clave no válida no aparece en el error', () => {
+    const error = rejection({ idempotencyKey: `otp-${otp}` });
+    expect(error.message).toContain('idempotencyKey');
+    expect(inspect(error)).not.toContain(otp);
+  });
+
+  it.each<[string, (value: string) => unknown]>([
+    ['un texto', (value) => value],
+    ['una lista', (value) => [value]],
+    ['un nombre no válido', (value) => ({ [`a ${value}`]: value })],
+    ['un valor no textual', (value) => ({ a: { value } })],
+    ['un valor largo', (value) => ({ a: value.repeat(100) })],
+  ])(
+    'variables o secrets con formato no válido (%s): el error no muestra valores',
+    (_name, build) => {
+      for (const field of ['variables', 'secrets']) {
+        const error = rejection({ [field]: build(otp) });
+        expect(error.code).toBe('invalid_job');
+        expect(error.message).toContain(`(${field})`);
+        expect(inspect(error)).not.toContain(otp);
+      }
+    },
+  );
+
   it('un destinatario no válido no aparece en el error', () => {
     const error = rejection({ to: 'persona.privada' });
     expect(error.code).toBe('invalid_recipient');
@@ -82,6 +131,10 @@ describe('parseEmailJob', () => {
     ['resetToken', otp],
     ['verificationCode', otp],
     ['pin', otp],
+    ['password', otp],
+    ['credential', otp],
+    ['api_key', otp],
+    ['apiKey', otp],
     ['link', `https://app.example.invalid/reset?token=${otp}`],
   ])('rechaza un secreto en variables (%s) sin mostrarlo', (name, value) => {
     const error = rejection({ variables: { [name]: value } });
@@ -97,6 +150,37 @@ describe('parseEmailJob', () => {
     expect(() =>
       parseEmailJob({ ...request, variables: { [name]: value } }),
     ).not.toThrow();
+  });
+});
+
+describe('emailMessageKey', () => {
+  it('separa el mismo UUID por tenant; sin tenant es solo el UUID', () => {
+    const { idempotencyKey: id } = request;
+    expect(emailMessageKey('tenant-1', id)).toBe(`tenant-1/${id}`);
+    expect(emailMessageKey('tenant-2', id)).toBe(`tenant-2/${id}`);
+    expect(emailMessageKey(null, id)).toBe(id);
+  });
+});
+
+describe('isEmailJobExpired', () => {
+  const at = Date.parse(request.expiresAt);
+
+  it('caduca justo en expiresAt, con y sin sobre', () => {
+    for (const data of [request, wrapJobData(request, context)]) {
+      expect(isEmailJobExpired(data, at - 1)).toBe(false);
+      expect(isEmailJobExpired(data, at)).toBe(true);
+    }
+  });
+
+  it('usa la hora actual por defecto', () => {
+    const expiresAt = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const job = { ...request, expiresAt: expiresAt(60_000) };
+    expect(isEmailJobExpired(job)).toBe(false);
+    expect(isEmailJobExpired({ ...job, expiresAt: expiresAt(-1) })).toBe(true);
+  });
+
+  it('unos datos no válidos no cuentan como caducados', () => {
+    expect(isEmailJobExpired({ otp }, at)).toBe(false);
   });
 });
 
