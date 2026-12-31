@@ -28,10 +28,10 @@ export const DENIAL_CODES = {
   permission_not_held: 'RBAC_PRIVILEGE_ESCALATION',
   platform_role_self_assignment: 'RBAC_PRIVILEGE_ESCALATION',
   platform_role_assignment: 'RBAC_PRIVILEGE_ESCALATION',
-  /** Un actor restringido a empresas no crea roles ni cambia sus permisos. */
+  /** Un actor restringido a empresas no crea, edita ni elimina roles. */
   company_restricted_actor: 'RBAC_PRIVILEGE_ESCALATION',
-  /** La membresía alcanza empresas que el actor no tiene (§11.5). */
-  company_not_held: 'RBAC_PRIVILEGE_ESCALATION',
+  /** Membresía fuera de las empresas del actor: no se revela (§11.5). */
+  company_not_held: 'NOT_FOUND',
   scope_mismatch: 'RBAC_SCOPE_MISMATCH',
 } as const satisfies Record<string, RbacErrorCode | 'FORBIDDEN' | 'NOT_FOUND'>;
 
@@ -91,10 +91,7 @@ export function checkRoleMutation(
   actor: AuthorizationContext,
   role: TargetRole,
 ): GrantDenial | undefined {
-  return (
-    checkRoleManagement(actor, role.scope) ??
-    (role.tenantId === actor.tenantId ? undefined : deny('out_of_scope'))
-  );
+  return checkTenantRole(actor, role) ?? checkUnrestricted(actor);
 }
 
 /**
@@ -109,7 +106,6 @@ export function checkRolePermissionsChange(
 ): GrantDenial | undefined {
   return (
     checkRoleMutation(actor, role) ??
-    checkUnrestricted(actor) ??
     checkContent(actor, role.permissionKeys, next, catalog)
   );
 }
@@ -136,7 +132,7 @@ export function checkRoleAssignment(
   if (platformRole && membership.userId === actor.userId) {
     return deny('platform_role_self_assignment');
   }
-  // Antes que el ámbito: de un recurso de otro tenant no se revela nada.
+  // Antes que el resto: de un recurso fuera de alcance no se revela nada.
   const isForeign = (tenantId: string | null) =>
     tenantId !== null && tenantId !== actor.tenantId;
   if (
@@ -145,13 +141,13 @@ export function checkRoleAssignment(
   ) {
     return deny('out_of_scope');
   }
+  if (!coversCompanies(actor, membership)) return deny('company_not_held');
   if (platformRole !== (membership.tenantId === null)) {
     return deny('scope_mismatch');
   }
   if (actor.scope !== 'tenant') return deny('actor_scope_not_allowed');
   // Ninguna asignación de plataforma está habilitada en esta versión (D-9).
   if (platformRole) return deny('platform_role_assignment');
-  if (!coversCompanies(actor, membership)) return deny('company_not_held');
   return holdsAll(actor, keys, catalog)
     ? undefined
     : deny('permission_not_held');
@@ -166,7 +162,7 @@ export function checkRoleRevocation(
   role: TargetRole,
   membership: TargetMembership,
 ): GrantDenial | undefined {
-  const denial = checkRoleMutation(actor, role);
+  const denial = checkTenantRole(actor, role);
   if (denial) return denial;
   if (membership.tenantId !== actor.tenantId) return deny('out_of_scope');
   return coversCompanies(actor, membership)
@@ -191,6 +187,14 @@ function checkRoleManagement(
   if (roleScope !== 'tenant') return deny('invalid_input');
   return actor.scope === 'tenant' ? undefined : deny('actor_scope_not_allowed');
 }
+
+/** El rol es de tenant y del tenant del actor. */
+const checkTenantRole = (
+  actor: AuthorizationContext,
+  role: TargetRole,
+): GrantDenial | undefined =>
+  checkRoleManagement(actor, role.scope) ??
+  (role.tenantId === actor.tenantId ? undefined : deny('out_of_scope'));
 
 /** Los roles valen en todo el tenant: exige un actor sin restricción (D-11). */
 const checkUnrestricted = (

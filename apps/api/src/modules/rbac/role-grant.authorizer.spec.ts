@@ -1,7 +1,12 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { AuthorizationContext } from '@app/authz';
-import { AppException, JsonLogger, RequestContext } from '@app/common';
+import {
+  AppException,
+  JsonLogger,
+  RequestContext,
+  normalizeException,
+} from '@app/common';
 import { AuditSink } from './audit/audit-sink';
 import type { AuditEvent } from './audit/audit-sink';
 import { LogAuditSink } from './audit/log-audit-sink';
@@ -154,6 +159,30 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       },
     ],
     [
+      'editar un rol, con un actor restringido a empresas',
+      (grants) =>
+        grants.assertCanMutateRole(RESTRICTED_ACTOR, ROLE, 'role.update'),
+      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      {
+        action: 'role.update',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'company_restricted_actor',
+      },
+    ],
+    [
+      'eliminar un rol, con un actor restringido a empresas',
+      (grants) =>
+        grants.assertCanMutateRole(RESTRICTED_ACTOR, ROLE, 'role.delete'),
+      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      {
+        action: 'role.delete',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'company_restricted_actor',
+      },
+    ],
+    [
       'asignar un rol fuera de las empresas del actor',
       (grants) =>
         grants.assertCanAssignRole(
@@ -161,7 +190,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
           { ...ROLE, permissionKeys: ['roles:read'] },
           MEMBERSHIP,
         ),
-      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      { status: 404, code: 'NOT_FOUND' },
       {
         action: 'role-assignment.create',
         resourceType: 'role-assignment',
@@ -173,7 +202,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       'revocar un rol fuera de las empresas del actor',
       (grants) =>
         grants.assertCanRevokeRole(RESTRICTED_ACTOR, ROLE, MEMBERSHIP),
-      { status: 422, code: 'RBAC_PRIVILEGE_ESCALATION' },
+      { status: 404, code: 'NOT_FOUND' },
       {
         action: 'role-assignment.delete',
         resourceType: 'role-assignment',
@@ -207,6 +236,46 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     },
   );
 
+  it.each<[string, unknown]>([
+    ['sin restricción', { kind: 'unrestricted' }],
+    ['restringida sin empresas', { kind: 'restricted', companyIds: [] }],
+    [
+      'con una empresa ajena',
+      { kind: 'restricted', companyIds: ['e-1', 'e-9'] },
+    ],
+    ['con companyAccess inválido', undefined],
+  ])(
+    'fuera de las empresas del actor, una membresía %s responde como si no existiera',
+    async (_label, companyAccess) => {
+      const record = jest.fn().mockResolvedValue(undefined);
+      const grants = await authorizer(record);
+      const outside = { ...MEMBERSHIP, companyAccess: companyAccess as never };
+      const otherTenant = { ...MEMBERSHIP, tenantId: 'tenant-b' };
+      // Lo que lanza un caso de uso si el repositorio no encuentra la membresía.
+      const missing = normalizeException(new AppException('NOT_FOUND'));
+      expect(missing).toMatchObject({ status: 404, code: 'NOT_FOUND' });
+
+      // `ROLE` tiene un permiso que el actor no: tampoco eso cambia la respuesta.
+      for (const membership of [outside, otherTenant]) {
+        for (const attempt of [
+          () => grants.assertCanAssignRole(RESTRICTED_ACTOR, ROLE, membership),
+          () => grants.assertCanRevokeRole(RESTRICTED_ACTOR, ROLE, membership),
+        ]) {
+          expect(normalizeException(errorOf(attempt))).toStrictEqual(missing);
+        }
+      }
+      const audited = record.mock.calls as [AuditEvent][];
+      expect(audited.map(([{ outcome, reason }]) => [outcome, reason])).toEqual(
+        [
+          ['denied', 'company_not_held'],
+          ['denied', 'company_not_held'],
+          ['denied', 'out_of_scope'],
+          ['denied', 'out_of_scope'],
+        ],
+      );
+    },
+  );
+
   it('lista las claves desconocidas en details, no en la auditoría', async () => {
     const record = jest.fn().mockResolvedValue(undefined);
     const grants = await authorizer(record);
@@ -228,6 +297,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     const own = { ...ROLE, permissionKeys: ['roles:read'] };
     grants.assertCanCreateRole(ACTOR, own);
     grants.assertCanMutateRole(ACTOR, ROLE, 'role.update');
+    grants.assertCanMutateRole(ACTOR, ROLE, 'role.delete');
     grants.assertCanChangePermissions(ACTOR, ROLE, ['audit:read']);
     grants.assertCanAssignRole(ACTOR, own, MEMBERSHIP);
     grants.assertCanRevokeRole(ACTOR, ROLE, MEMBERSHIP);

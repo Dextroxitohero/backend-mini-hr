@@ -27,10 +27,18 @@ this.grants.assertCanChangePermissions(context, role, permissionKeys);
 
 Los roles valen en todas las empresas de cada membresía, así que el alcance de empresa cuenta como parte del ámbito (contracts/API.md §11.5; interino hasta D-11). Un actor restringido:
 
-- solo asigna o revoca roles a membresías restringidas cuyas empresas estén todas entre las suyas;
-- no crea roles ni cambia sus permisos, tampoco para quitarlos.
+- solo asigna o revoca roles a membresías restringidas cuyas empresas estén todas entre las suyas; cualquier otra responde `404 NOT_FOUND`, igual que si no existiera;
+- no crea, edita ni elimina roles, ni cambia sus permisos, tampoco para quitarlos: `422 RBAC_PRIVILEGE_ESCALATION`.
 
-En ambos casos la respuesta es `RBAC_PRIVILEGE_ESCALATION`.
+### Orden al asignar o revocar
+
+Una respuesta distinta de `404` revela que la membresía existe, así que el alcance se comprueba antes que nada:
+
+1. Leer el rol y la membresía con el tenant del actor. Si falta alguno, `new AppException('NOT_FOUND')`, sin otro mensaje ni `details`.
+2. Llamar a `assertCanAssignRole` o `assertCanRevokeRole`. Comprueban primero el tenant y la empresa (`404`) y después el ámbito y los permisos (`422`).
+3. Solo entonces, lo demás: si la asignación ya existía (`200`), si ya no existe (`204`) o si es el último administrador (`409`).
+
+La auditoría sí distingue el motivo: `company_not_held` u `out_of_scope`.
 
 ### Dónde está
 

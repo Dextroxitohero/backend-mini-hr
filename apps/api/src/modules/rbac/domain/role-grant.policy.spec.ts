@@ -413,6 +413,22 @@ describe('política de escalamiento (BE-05-007)', () => {
       }
     });
 
+    it('no edita ni elimina roles; sin restricción, sí', () => {
+      expect(checkRoleMutation(by, role([]))).toEqual({
+        reason: 'company_restricted_actor',
+      });
+      expect(checkRoleMutation(everywhere, role([]))).toBe(ALLOWED);
+    });
+
+    it('una membresía fuera de alcance se deniega antes que lo demás', () => {
+      const to = membership({ companyAccess: only('e-9') });
+      for (const target of [role(['audit:read']), role([], PLATFORM)]) {
+        expect(checkRoleAssignment(by, target, to, catalog)).toEqual({
+          reason: 'company_not_held',
+        });
+      }
+    });
+
     it('no cambia los permisos de un rol, tampoco para quitarlos', () => {
       const current = role(['audit:read']);
       for (const next of [['audit:read', 'roles:read'], ['audit:read'], []]) {
