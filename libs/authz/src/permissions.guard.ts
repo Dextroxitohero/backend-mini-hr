@@ -15,9 +15,9 @@ import { getRouteAccess } from './route-access';
 const authorizedContexts = new WeakMap<object, AuthorizationContext>();
 
 /**
- * Guard global de permisos, cerrado por defecto: una ruta sin `@Public` ni
- * `@RequirePermissions` responde 403. Sin sesión, 401; sin permiso o con un
- * contexto fuera de tipo, 403.
+ * Guard global de permisos, cerrado por defecto: una ruta sin `@Public`,
+ * `@RequireSession` ni `@RequirePermissions` responde 403. Sin sesión, 401; sin
+ * permiso o con un contexto fuera de tipo, 403.
  */
 @Injectable()
 export class PermissionsGuard implements CanActivate {
@@ -39,13 +39,15 @@ export class PermissionsGuard implements CanActivate {
       if (!context) throw new AppException('UNAUTHENTICATED');
       if (!isAuthorizationContext(context)) throw new AppException('FORBIDDEN');
 
-      const required = access.alternatives.find(
-        ({ scope }) => scope === undefined || scope === context.scope,
-      );
-      const granted =
-        required !== undefined &&
-        (await this.evaluator.isGranted(context, required.permissions));
-      if (granted !== true) throw new AppException('FORBIDDEN');
+      if (access.kind !== 'session') {
+        const required = access.alternatives.find(
+          ({ scope }) => scope === undefined || scope === context.scope,
+        );
+        const granted =
+          required !== undefined &&
+          (await this.evaluator.isGranted(context, required.permissions));
+        if (granted !== true) throw new AppException('FORBIDDEN');
+      }
 
       authorizedContexts.set(request, context);
       return true;

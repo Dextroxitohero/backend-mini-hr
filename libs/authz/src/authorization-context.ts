@@ -1,20 +1,44 @@
+/** Sin restricción de empresa: todo el tenant, o no aplica (plataforma). */
+export interface UnrestrictedCompanyAccess {
+  readonly kind: 'unrestricted';
+}
+
+/**
+ * Alcance de empresa (contracts/API.md §11.5). `restricted` sin empresas es
+ * inválido: esa membresía no tiene contexto y toda ruta protegida responde 403.
+ */
+export type CompanyAccess =
+  | UnrestrictedCompanyAccess
+  | { readonly kind: 'restricted'; readonly companyIds: readonly string[] };
+
+/** Rol que aportó permisos al contexto. Informativo: no decide el acceso. */
+export interface ContextRole {
+  readonly id: string;
+  readonly name: string;
+  readonly type: 'system' | 'custom';
+}
+
 interface AuthorizationContextBase {
   readonly userId: string;
-  /** Empresas con alcance; vacío si aplica a todo el tenant o no aplica. */
-  readonly companyIds: readonly string[];
+  readonly roles: readonly ContextRole[];
   /** Claves de los permisos efectivos en el ámbito activo. */
   readonly permissions: readonly string[];
 }
 
-/** Identidad y permisos de la petición, resueltos siempre en el servidor. */
+/**
+ * Identidad y permisos de la petición, resueltos siempre en el servidor. Es la
+ * forma interna; la del contrato (§11.1) la da `toPublicAuthorizationContext`.
+ */
 export type AuthorizationContext =
   | (AuthorizationContextBase & {
       readonly scope: 'platform';
       readonly tenantId: null;
+      readonly companyAccess: UnrestrictedCompanyAccess;
     })
   | (AuthorizationContextBase & {
       readonly scope: 'tenant' | 'self';
       readonly tenantId: string;
+      readonly companyAccess: CompanyAccess;
     });
 
 /** Token de inyección de {@link AuthorizationContextProvider}. */
@@ -38,16 +62,24 @@ export interface AuthorizationContextProvider {
  * Identidad verificada de la sesión en el ámbito activo. No lleva permisos: se
  * calculan con los roles de la membresía.
  *
- * `companyIds` vacío da alcance a todo el tenant. Para una membresía
- * restringida a empresas que no tiene ninguna, el adaptador no debe devolverla.
+ * El adaptador indica siempre si la membresía está restringida a empresas. Si
+ * lo está y no le queda ninguna, devuelve `restricted` con la lista vacía, que
+ * se deniega con 403; nunca `unrestricted`.
  */
 export type AuthorizationIdentity = {
   readonly userId: string;
   readonly membershipId: string;
-  readonly companyIds: readonly string[];
 } & (
-  | { readonly scope: 'platform'; readonly tenantId: null }
-  | { readonly scope: 'tenant' | 'self'; readonly tenantId: string }
+  | {
+      readonly scope: 'platform';
+      readonly tenantId: null;
+      readonly companyAccess: UnrestrictedCompanyAccess;
+    }
+  | {
+      readonly scope: 'tenant' | 'self';
+      readonly tenantId: string;
+      readonly companyAccess: CompanyAccess;
+    }
 );
 
 /**

@@ -2,11 +2,8 @@ import { Controller, Get } from '@nestjs/common';
 import type { LoggerService, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { getRouteAccess } from '@app/authz';
-import { ignoreCacheConditionals, requestContextMiddleware } from '@app/common';
 import { NODE_ENVS } from '@app/config';
 import type { NodeEnv } from '@app/config';
-import express from 'express';
 import { ApiModule } from './api.module';
 import { HealthController } from './health/health.controller';
 import { configureHttpApp } from './http-app';
@@ -26,6 +23,25 @@ const silentLogger: LoggerService = {
 const routesOutsideNest = (nodeEnv: NodeEnv): string[] =>
   nodeEnv === 'production' ? [] : [`GET ${OPENAPI_JSON_PATH}`];
 
+/** Módulos que se vuelven a cargar en cada entorno; ver `inspectApp`. */
+interface LoadedModules {
+  readonly testing: typeof import('@nestjs/testing');
+  readonly express: typeof import('express');
+  readonly authz: typeof import('@app/authz');
+  readonly common: typeof import('@app/common');
+  readonly api: typeof import('./api.module');
+  readonly httpApp: typeof import('./http-app');
+}
+
+const loadModules = (): LoadedModules => ({
+  testing: jest.requireActual('@nestjs/testing'),
+  express: jest.requireActual('express'),
+  authz: jest.requireActual('@app/authz'),
+  common: jest.requireActual('@app/common'),
+  api: jest.requireActual('./api.module'),
+  httpApp: jest.requireActual('./http-app'),
+});
+
 type Handler = (...args: never[]) => unknown;
 
 /**
@@ -38,23 +54,29 @@ type Handler = (...args: never[]) => unknown;
  */
 const LAYERS_WITHOUT_ROUTE: readonly (readonly [
   name: string,
-  matches: (handle: Handler) => boolean,
+  matches: (handle: Handler, modules: LoadedModules) => boolean,
 ])[] = [
   // Adaptador de Nest: `setOnRequestHook` y `setOnResponseHook`; solo llama a next().
   ['hooks de Nest', (handle) => String(handle).includes('onResponseHook')],
   // X-Request-Id y contexto de los logs.
   [
     'requestContext',
-    (handle) =>
-      String(handle) === String(requestContextMiddleware(silentLogger)),
+    (handle, { common }) =>
+      String(handle) === String(common.requestContextMiddleware(silentLogger)),
   ],
   // Quita las cabeceras condicionales: sin 304 (contracts/API.md §5.1).
-  ['ignoreCacheConditionals', (handle) => handle === ignoreCacheConditionals],
+  [
+    'ignoreCacheConditionals',
+    (handle, { common }) => handle === common.ignoreCacheConditionals,
+  ],
   // Parsers de cuerpo que Nest monta por defecto; solo rellenan `req.body`.
-  ['jsonParser', (handle) => String(handle) === String(express.json())],
+  [
+    'jsonParser',
+    (handle, { express }) => String(handle) === String(express.json()),
+  ],
   [
     'urlencodedParser',
-    (handle) => String(handle) === String(express.urlencoded()),
+    (handle, { express }) => String(handle) === String(express.urlencoded()),
   ],
   // Final de Nest: 404 de lo que no casa con ninguna ruta, y filtro de errores.
   ['404 de Nest', (handle) => isNestCallback(handle, 3)],
@@ -64,12 +86,18 @@ const LAYERS_WITHOUT_ROUTE: readonly (readonly [
 const isNestCallback = (handle: Handler, args: number) =>
   handle.length === args && String(handle).includes('await targetCallback(');
 
-const compile = (controllers: Type[] = []) =>
+const compile = (
+  controllers: Type[] = [],
+  { testing, api }: Pick<LoadedModules, 'testing' | 'api'> = {
+    testing: { Test } as LoadedModules['testing'],
+    api: { ApiModule },
+  },
+) =>
   // Valores sintéticos: compilar no abre conexiones (las sondas conectan
   // solo cuando se llama a GET /ready).
-  Test.createTestingModule({
+  testing.Test.createTestingModule({
     imports: [
-      ApiModule.forRoot({
+      api.ApiModule.forRoot({
         DATABASE_URL: 'postgresql://u:solo-prueba-unitaria@127.0.0.1:1/db',
         REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:1/0',
         API_READINESS_TIMEOUT_MS: 100,
@@ -96,10 +124,10 @@ type Route = readonly [route: string, access: string | undefined];
  * Todas las rutas del router de Express con el acceso que declaran. Nest copia
  * los metadatos de cada método al handler que registra.
  */
-function routesOf(layers: Layer[]): Route[] {
+function routesOf(layers: Layer[], modules: LoadedModules): Route[] {
   return layers.flatMap(({ handle, route }): Route[] => {
-    if (!route) return handle.stack ? routesOf(handle.stack) : [];
-    const access = getRouteAccess(route.stack[0].handle)?.kind;
+    if (!route) return handle.stack ? routesOf(handle.stack, modules) : [];
+    const access = modules.authz.getRouteAccess(route.stack[0].handle)?.kind;
     return Object.keys(route.methods).map((method) => [
       `${method.toUpperCase()} ${route.path}`,
       access,
@@ -108,56 +136,91 @@ function routesOf(layers: Layer[]): Route[] {
 }
 
 /** Nombre en la lista cerrada de cada capa sin ruta, o cómo está montada. */
-const layersWithoutRoute = (layers: Layer[]): string[] =>
+const layersWithoutRoute = (
+  layers: Layer[],
+  modules: LoadedModules,
+): string[] =>
   layers
     .filter(({ route }) => !route)
     .map(({ handle, rawPath, slash }) => {
-      const known = LAYERS_WITHOUT_ROUTE.find(([, matches]) => matches(handle));
+      const known = LAYERS_WITHOUT_ROUTE.find(([, matches]) =>
+        matches(handle, modules),
+      );
       return slash && known
         ? known[0]
         : `desconocida: ${handle.name || 'anónima'} en ${String(rawPath)}`;
     });
 
 interface AppOptions {
-  readonly controllers?: Type[];
   readonly nodeEnv?: NodeEnv;
+  /** Controllers temporales. */
+  readonly controllers?: Type[];
   /** Capas temporales, montadas después de `configureHttpApp`. */
-  readonly mount?: (app: NestExpressApplication) => void;
+  readonly mount?: (
+    app: NestExpressApplication,
+    modules: LoadedModules,
+  ) => void;
 }
 
-async function registeredLayers({
-  controllers,
+interface AppInspection {
+  readonly routes: Route[];
+  /** Capas sin ruta, por su nombre en la lista cerrada. */
+  readonly layers: string[];
+}
+
+/**
+ * Rutas y capas de la API en un entorno. Vuelve a cargar todos los módulos con
+ * ese `NODE_ENV` en el proceso: así también cuentan las capas que dependen de una
+ * constante de módulo o de un decorador que lo lea al importar (L-3).
+ */
+async function inspectApp({
   nodeEnv = 'test',
+  controllers,
   mount,
-}: AppOptions = {}): Promise<Layer[]> {
-  // También en el entorno del proceso, por si algún módulo lo lee de ahí.
+}: AppOptions = {}): Promise<AppInspection> {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: nodeEnv,
   });
-  let app: NestExpressApplication | undefined;
+  let inspection: AppInspection | undefined;
   try {
-    app = (
-      await compile(controllers)
-    ).createNestApplication<NestExpressApplication>({ logger: false });
-    configureHttpApp(app, { NODE_ENV: nodeEnv }, silentLogger);
-    mount?.(app);
-    await app.init();
-    const { router } = app.getHttpAdapter().getInstance() as unknown as {
-      router: { stack: Layer[] };
-    };
-    return [...router.stack];
+    await jest.isolateModulesAsync(async () => {
+      const modules = loadModules();
+      const app = (
+        await compile(controllers, modules)
+      ).createNestApplication<NestExpressApplication>({ logger: false });
+      try {
+        modules.httpApp.configureHttpApp(
+          app,
+          { NODE_ENV: nodeEnv },
+          silentLogger,
+        );
+        mount?.(app, modules);
+        await app.init();
+        const { router } = app.getHttpAdapter().getInstance() as unknown as {
+          router: { stack: Layer[] };
+        };
+        inspection = {
+          routes: routesOf(router.stack, modules),
+          layers: layersWithoutRoute(router.stack, modules),
+        };
+      } finally {
+        await app.close();
+      }
+    });
   } finally {
-    await app?.close();
     env.restore();
   }
+  if (!inspection) throw new Error('No se pudo inspeccionar la API');
+  return inspection;
 }
 
-const registeredRoutes = async (options?: AppOptions) =>
-  routesOf(await registeredLayers(options));
+const undeclared = (routes: Route[]) => routesWith(routes, undefined);
+const routesWith = (routes: Route[], kind: string | undefined) =>
+  routes.filter(([, access]) => access === kind).map(([route]) => route);
 
-const undeclared = (routes: Route[]) =>
-  routes.filter(([, access]) => !access).map(([route]) => route);
+/** Recargar Nest entero tarda más que el límite de Jest en una máquina cargada. */
+const RELOAD_TIMEOUT_MS = 60_000;
 
 describe('ApiModule', () => {
   it('compila el módulo raíz con health/ready y rbac, y cierra limpio', async () => {
@@ -175,8 +238,14 @@ describe('ApiModule', () => {
     const KNOWN_LAYERS = LAYERS_WITHOUT_ROUTE.map(([name]) => name);
 
     describe.each(NODE_ENVS)('con NODE_ENV=%s', (nodeEnv) => {
-      it('todas las rutas llevan @RequirePermissions o @Public', async () => {
-        const routes = await registeredRoutes({ nodeEnv });
+      let routes: Route[];
+      let layers: string[];
+
+      beforeAll(async () => {
+        ({ routes, layers } = await inspectApp({ nodeEnv }));
+      }, RELOAD_TIMEOUT_MS);
+
+      it('todas las rutas declaran su acceso', () => {
         // Igualdad exacta: una excepción que ya no exista debe salir de la lista.
         expect(undeclared(routes)).toEqual(routesOutsideNest(nodeEnv));
         expect(routes).toContainEqual([
@@ -185,22 +254,26 @@ describe('ApiModule', () => {
         ]);
       });
 
-      it('solo /health y /ready son públicas', async () => {
-        const routes = await registeredRoutes({ nodeEnv });
-        expect(
-          routes.filter(([, access]) => access === 'public').map(([r]) => r),
-        ).toEqual(['GET /health', 'GET /ready']);
+      it('solo /health y /ready son públicas', () => {
+        expect(routesWith(routes, 'public')).toEqual([
+          'GET /health',
+          'GET /ready',
+        ]);
       });
 
-      it('las capas sin ruta son las de la lista cerrada', async () => {
-        expect(layersWithoutRoute(await registeredLayers({ nodeEnv }))).toEqual(
-          KNOWN_LAYERS,
-        );
+      it('solo /permissions/effective se conforma con la sesión', () => {
+        expect(routesWith(routes, 'session')).toEqual([
+          'GET /api/v1/permissions/effective',
+        ]);
+      });
+
+      it('las capas sin ruta son las de la lista cerrada', () => {
+        expect(layers).toEqual(KNOWN_LAYERS);
       });
     });
 
     const respond = (_req: unknown, res: { end: () => void }) => res.end();
-    it.each<[string, (app: NestExpressApplication) => void, string]>([
+    it.each<[string, NonNullable<AppOptions['mount']>, string]>([
       [
         'un endpoint',
         (app) => app.use('/api/v1/x', respond),
@@ -213,7 +286,8 @@ describe('ApiModule', () => {
       ],
       [
         'una capa conocida en otra ruta',
-        (app) => app.use('/api/v1/x', ignoreCacheConditionals),
+        (app, { common }) =>
+          app.use('/api/v1/x', common.ignoreCacheConditionals),
         'desconocida: ignoreCacheConditionals en /api/v1/x',
       ],
       [
@@ -237,44 +311,54 @@ describe('ApiModule', () => {
       ],
       [
         'una capa conocida repetida',
-        (app) => app.use(ignoreCacheConditionals),
+        (app, { common }) => app.use(common.ignoreCacheConditionals),
         'ignoreCacheConditionals',
       ],
-    ])('detecta con app.use %s', async (_label, mount, expected) => {
-      const layers = layersWithoutRoute(await registeredLayers({ mount }));
-      expect(layers).not.toEqual(KNOWN_LAYERS);
-      // Justo detrás de las capas de `configureHttpApp`.
-      expect(layers[KNOWN_LAYERS.indexOf('jsonParser')]).toBe(expected);
-    });
+    ])(
+      'detecta con app.use %s',
+      async (_label, mount, expected) => {
+        const { layers } = await inspectApp({ mount });
+        expect(layers).not.toEqual(KNOWN_LAYERS);
+        // Justo detrás de las capas de `configureHttpApp`.
+        expect(layers[KNOWN_LAYERS.indexOf('jsonParser')]).toBe(expected);
+      },
+      RELOAD_TIMEOUT_MS,
+    );
 
-    it('detecta una ruta nueva sin decorador, y el guard la deniega', async () => {
-      @Controller('forgotten')
-      class ForgottenController {
-        @Get()
-        list() {
-          return { items: [] };
+    it(
+      'detecta una ruta nueva sin decorador, y el guard la deniega',
+      async () => {
+        @Controller('forgotten')
+        class ForgottenController {
+          @Get()
+          list() {
+            return { items: [] };
+          }
         }
-      }
-      expect(
-        undeclared(
-          await registeredRoutes({ controllers: [ForgottenController] }),
-        ),
-      ).toEqual([...routesOutsideNest('test'), 'GET /api/v1/forgotten']);
-
-      const app = (
-        await compile([ForgottenController])
-      ).createNestApplication<NestExpressApplication>({ logger: false });
-      try {
-        configureHttpApp(app, { NODE_ENV: 'test' }, silentLogger);
-        await app.listen(0, '127.0.0.1');
-        const res = await fetch(`${await app.getUrl()}/api/v1/forgotten`);
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({
-          error: { code: 'FORBIDDEN' },
+        const { routes } = await inspectApp({
+          controllers: [ForgottenController],
         });
-      } finally {
-        await app.close();
-      }
-    });
+        expect(undeclared(routes)).toEqual([
+          ...routesOutsideNest('test'),
+          'GET /api/v1/forgotten',
+        ]);
+
+        const app = (
+          await compile([ForgottenController])
+        ).createNestApplication<NestExpressApplication>({ logger: false });
+        try {
+          configureHttpApp(app, { NODE_ENV: 'test' }, silentLogger);
+          await app.listen(0, '127.0.0.1');
+          const res = await fetch(`${await app.getUrl()}/api/v1/forgotten`);
+          expect(res.status).toBe(403);
+          expect(await res.json()).toMatchObject({
+            error: { code: 'FORBIDDEN' },
+          });
+        } finally {
+          await app.close();
+        }
+      },
+      RELOAD_TIMEOUT_MS,
+    );
   });
 });

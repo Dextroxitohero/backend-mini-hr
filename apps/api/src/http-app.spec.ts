@@ -20,7 +20,8 @@ const contextWith = (permissions: string[]): AuthorizationContext => ({
   userId: 'usuario-sintetico',
   scope: 'tenant',
   tenantId: 'tenant-sintetico',
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
   permissions,
 });
 

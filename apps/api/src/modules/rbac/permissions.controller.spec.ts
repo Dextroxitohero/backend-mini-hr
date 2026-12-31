@@ -38,7 +38,8 @@ const tenantContext = (
   userId: 'usuario-sintetico',
   scope,
   tenantId: 'tenant-sintetico',
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
   permissions,
 });
 
@@ -46,7 +47,8 @@ const platformContext = (permissions: string[]): AuthorizationContext => ({
   userId: 'usuario-sintetico',
   scope: 'platform',
   tenantId: null,
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
   permissions,
 });
 

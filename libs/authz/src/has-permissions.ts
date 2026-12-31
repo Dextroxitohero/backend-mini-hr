@@ -1,4 +1,8 @@
-import type { AuthorizationContext } from './authorization-context';
+import type {
+  AuthorizationContext,
+  CompanyAccess,
+  ContextRole,
+} from './authorization-context';
 import type { PermissionScope } from './permission';
 import type { PermissionCatalog } from './permission-catalog';
 
@@ -46,19 +50,46 @@ export function copyStringList(value: unknown): string[] | undefined {
   return copy.every((item) => typeof item === 'string') ? copy : undefined;
 }
 
+/**
+ * Copia de un alcance de empresa, o `undefined` si no es válido: `restricted`
+ * sin empresas, o `unrestricted` con una lista, que se contradice.
+ */
+export function copyCompanyAccess(value: unknown): CompanyAccess | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { kind, companyIds } = value as Record<string, unknown>;
+  if (kind === 'unrestricted') {
+    return companyIds === undefined ? { kind } : undefined;
+  }
+  if (kind !== 'restricted') return undefined;
+  const ids = copyStringList(companyIds);
+  return ids && ids.length > 0 && ids.every(isId)
+    ? { kind, companyIds: ids }
+    : undefined;
+}
+
+/** `true` si el valor tiene los datos de un rol del contexto. */
+export function isContextRole(value: unknown): value is ContextRole {
+  if (typeof value !== 'object' || value === null) return false;
+  const { id, name, type } = value as Record<keyof ContextRole, unknown>;
+  return isId(id) && isId(name) && (type === 'system' || type === 'custom');
+}
+
 /** `true` solo si el contexto cumple su tipo en tiempo de ejecución. */
 export function isAuthorizationContext(
   value: unknown,
 ): value is AuthorizationContext {
   if (typeof value !== 'object' || value === null) return false;
   const context = value as Record<keyof AuthorizationContext, unknown>;
+  const access = copyCompanyAccess(context.companyAccess);
   return (
     PERMISSION_SCOPES_BY_CONTEXT.has(context.scope) &&
     isId(context.userId) &&
+    access !== undefined &&
     (context.scope === 'platform'
-      ? context.tenantId === null
+      ? context.tenantId === null && access.kind === 'unrestricted'
       : isId(context.tenantId)) &&
-    copyStringList(context.companyIds) !== undefined &&
+    Array.isArray(context.roles) &&
+    context.roles.every(isContextRole) &&
     copyStringList(context.permissions) !== undefined
   );
 }

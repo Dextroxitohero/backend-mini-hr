@@ -1,5 +1,10 @@
-import { createPermissionCatalog, resolveEffectivePermissions } from './index';
+import {
+  createPermissionCatalog,
+  resolveEffectivePermissions,
+  toPublicAuthorizationContext,
+} from './index';
 import type {
+  AuthorizationContext,
   AuthorizationIdentity,
   RoleAssignmentRecord,
   RoleRecord,
@@ -17,8 +22,15 @@ const TENANT: AuthorizationIdentity = {
   membershipId: 'membresia-a',
   scope: 'tenant',
   tenantId: 'tenant-a',
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
 };
+/** `TENANT` restringida a esas empresas. */
+const restrictedTo = (companyIds: string[]): AuthorizationIdentity => ({
+  ...TENANT,
+  tenantId: 'tenant-a',
+  scope: 'tenant',
+  companyAccess: { kind: 'restricted', companyIds },
+});
 const SELF: AuthorizationIdentity = {
   ...TENANT,
   scope: 'self',
@@ -28,6 +40,7 @@ const PLATFORM: AuthorizationIdentity = {
   ...TENANT,
   scope: 'platform',
   tenantId: null,
+  companyAccess: { kind: 'unrestricted' },
 };
 
 const role = (
@@ -37,6 +50,8 @@ const role = (
   id: 'rol-a',
   scope: 'tenant',
   tenantId: 'tenant-a',
+  name: 'Rol A',
+  type: 'custom',
   active: true,
   permissionKeys,
   ...overrides,
@@ -85,7 +100,7 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
   });
 
   it('devuelve solo los campos del contexto, con empresas sin repetir', () => {
-    const identity = { ...TENANT, companyIds: ['e-2', 'e-1', 'e-2'] };
+    const identity = restrictedTo(['e-2', 'e-1', 'e-2']);
     expect(
       resolveEffectivePermissions(
         identity,
@@ -97,8 +112,72 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
       userId: 'usuario-a',
       scope: 'tenant',
       tenantId: 'tenant-a',
-      companyIds: ['e-1', 'e-2'],
+      companyAccess: { kind: 'restricted', companyIds: ['e-1', 'e-2'] },
+      roles: [{ id: 'rol-a', name: 'Rol A', type: 'custom' }],
       permissions: ['roles:read'],
+    });
+  });
+
+  it('roles: solo los que aportan algún permiso efectivo, por id', () => {
+    const records = [
+      role(['roles:read'], { id: 'rol-z', name: 'Z', type: 'system' }),
+      role(['roles:read', 'audit:read'], { id: 'rol-b', name: 'B' }),
+      role(['roles:read'], { id: 'rol-inactivo', active: false }),
+      role(['roles:read'], { id: 'rol-ajeno', tenantId: 'tenant-b' }),
+      role([], { id: 'rol-vacio' }),
+      role(['platform-roles:read', 'roles:destroy'], { id: 'rol-sin-efecto' }),
+      role(['roles:read'], { id: 'rol-sin-asignar' }),
+    ];
+    const { roles } = resolveEffectivePermissions(
+      TENANT,
+      records,
+      records.slice(0, -1).map(({ id }) => assign({ roleId: id })),
+      catalog,
+    );
+    expect(roles).toEqual([
+      { id: 'rol-b', name: 'B', type: 'custom' },
+      { id: 'rol-z', name: 'Z', type: 'system' },
+    ]);
+  });
+
+  describe('alcance de empresa (M-1, L-1)', () => {
+    const resolve = (identity: AuthorizationIdentity) =>
+      resolveEffectivePermissions(identity, [], [], catalog);
+
+    it('sin restricción se conserva como tal', () => {
+      expect(resolve(TENANT).companyAccess).toEqual({ kind: 'unrestricted' });
+    });
+
+    it('lee las empresas por índice, no con el iterador del array', () => {
+      const hostile = (items: string[], iterated: string[]) =>
+        Object.assign(items, {
+          [Symbol.iterator]: () => iterated.values(),
+        });
+      expect(resolve(restrictedTo(hostile(['e-1'], []))).companyAccess).toEqual(
+        { kind: 'restricted', companyIds: ['e-1'] },
+      );
+      expect(
+        resolve(restrictedTo(hostile(['e-1'], ['e-9']))).companyAccess,
+      ).toEqual({ kind: 'restricted', companyIds: ['e-1'] });
+      expect(() => resolve(restrictedTo(hostile([], ['e-1'])))).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN' }) as Error,
+      );
+    });
+
+    it('la forma pública usa [] solo sin restricción', () => {
+      const toPublic = (identity: AuthorizationIdentity) =>
+        toPublicAuthorizationContext(resolve(identity)).companyIds;
+      expect(toPublic(TENANT)).toEqual([]);
+      expect(toPublic(PLATFORM)).toEqual([]);
+      expect(toPublic(restrictedTo(['e-1']))).toEqual(['e-1']);
+
+      const invalid = {
+        ...resolve(TENANT),
+        companyAccess: { kind: 'restricted', companyIds: [] },
+      } as AuthorizationContext;
+      expect(() => toPublicAuthorizationContext(invalid)).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN' }) as Error,
+      );
     });
   });
 
@@ -131,6 +210,7 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
     ['de otro tenant', TENANT, { tenantId: 'tenant-b' }],
     ['de otro tenant, en self', SELF, { tenantId: 'tenant-b' }],
     ['de tenant sin tenantId', TENANT, { tenantId: null }],
+    ['sin nombre', TENANT, { name: undefined }],
     ['de ámbito plataforma', TENANT, { scope: 'platform' }],
     ['de tenant en plataforma', PLATFORM, {}],
     ['de tenant sin tenantId, en plataforma', PLATFORM, { tenantId: null }],
@@ -153,7 +233,8 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
   });
 
   it('no modifica las entradas ni comparte sus arrays', () => {
-    const identity = { ...TENANT, companyIds: ['e-2', 'e-1'] };
+    const companyIds = ['e-2', 'e-1'];
+    const identity = restrictedTo(companyIds);
     const roles = [role(['roles:read', 'audit:read'])];
     const assignments = [assign()];
     const before = structuredClone({ identity, roles, assignments });
@@ -165,7 +246,11 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
       catalog,
     );
     expect({ identity, roles, assignments }).toEqual(before);
-    expect(context.companyIds).not.toBe(identity.companyIds);
+    companyIds.push('e-9');
+    expect(context.companyAccess).toEqual({
+      kind: 'restricted',
+      companyIds: ['e-1', 'e-2'],
+    });
   });
 
   it.each<[string, object]>([
@@ -174,7 +259,20 @@ describe('resolveEffectivePermissions (BE-05-004)', () => {
     ['de tenant sin tenantId', { tenantId: null }],
     ['de plataforma con tenantId', { scope: 'platform' }],
     ['con scope desconocido', { scope: 'company' }],
-    ['sin companyIds', { companyIds: undefined }],
+    ['sin alcance de empresa', { companyAccess: undefined }],
+    ['con companyIds suelto', { companyAccess: undefined, companyIds: [] }],
+    [
+      'restringida sin empresas (M-1)',
+      { companyAccess: { kind: 'restricted', companyIds: [] } },
+    ],
+    [
+      'de plataforma restringida a empresas',
+      {
+        scope: 'platform',
+        tenantId: null,
+        companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
+      },
+    ],
   ])('FORBIDDEN con una identidad %s', (_label, overrides) => {
     const identity = { ...TENANT, ...overrides } as AuthorizationIdentity;
     expect(() => permissionsOf(identity, [role(['roles:read'])])).toThrow(

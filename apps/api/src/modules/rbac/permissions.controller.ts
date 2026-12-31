@@ -1,11 +1,18 @@
 import { Controller, Get, Header } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import {
+  CONTEXT_SCOPES,
   CurrentAuthorization,
   PERMISSION_SCOPES,
   RequirePermissions,
+  RequireSession,
+  toPublicAuthorizationContext,
 } from '@app/authz';
-import type { AuthorizationContext, Permission } from '@app/authz';
+import type {
+  AuthorizationContext,
+  Permission,
+  PublicAuthorizationContext,
+} from '@app/authz';
 import { ListPermissionsUseCase } from './list-permissions.use-case';
 
 @Controller('permissions')
@@ -51,5 +58,68 @@ export class PermissionsController {
     items: Permission[];
   } {
     return { items: this.listPermissions.execute(context) };
+  }
+
+  /**
+   * `GET /api/v1/permissions/effective` (contracts/API.md §11.2): el contexto de
+   * quien llama. Orienta a la UI; no sustituye la comprobación del backend.
+   */
+  @Get('effective')
+  @RequireSession()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Contexto de autorización efectivo de la sesión',
+    description: 'Requiere sesión; no exige ningún permiso.',
+  })
+  @ApiOkResponse({
+    description: 'Ámbito activo, empresas, roles y permisos efectivos.',
+    schema: {
+      type: 'object',
+      required: [
+        'userId',
+        'scope',
+        'tenantId',
+        'companyIds',
+        'roles',
+        'permissions',
+      ],
+      properties: {
+        userId: { type: 'string' },
+        scope: { type: 'string', enum: [...CONTEXT_SCOPES] },
+        tenantId: {
+          type: 'string',
+          nullable: true,
+          description: '`null` en plataforma.',
+        },
+        companyIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Empresas con alcance; `[]` si aplica a todo el tenant o no aplica.',
+        },
+        roles: {
+          type: 'array',
+          description: 'Roles activos que aportan permisos al contexto.',
+          items: {
+            type: 'object',
+            required: ['id', 'name', 'type'],
+            properties: {
+              id: { type: 'string' },
+              name: { type: 'string', example: 'Administrador' },
+              type: { type: 'string', enum: ['system', 'custom'] },
+            },
+          },
+        },
+        permissions: {
+          type: 'array',
+          items: { type: 'string', example: 'roles:read' },
+        },
+      },
+    },
+  })
+  effective(
+    @CurrentAuthorization() context: AuthorizationContext,
+  ): PublicAuthorizationContext {
+    return toPublicAuthorizationContext(context);
   }
 }

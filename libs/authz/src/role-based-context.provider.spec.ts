@@ -48,6 +48,8 @@ class InMemoryAssignments extends RoleAssignmentReadRepository {
 const ROLES: RoleRecord[] = [
   {
     id: 'rol-a',
+    name: 'Rol A',
+    type: 'custom',
     scope: 'tenant',
     tenantId: 'tenant-a',
     active: true,
@@ -55,6 +57,8 @@ const ROLES: RoleRecord[] = [
   },
   {
     id: 'rol-b',
+    name: 'Rol B',
+    type: 'custom',
     scope: 'tenant',
     tenantId: 'tenant-b',
     active: true,
@@ -62,6 +66,8 @@ const ROLES: RoleRecord[] = [
   },
   {
     id: 'rol-p',
+    name: 'Rol P',
+    type: 'system',
     scope: 'platform',
     tenantId: null,
     active: true,
@@ -79,7 +85,7 @@ const IDENTITY: AuthorizationIdentity = {
   membershipId: 'membresia-a',
   scope: 'tenant',
   tenantId: 'tenant-a',
-  companyIds: ['e-1'],
+  companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
 };
 
 async function setup(identity: unknown, withAdapters = true) {
@@ -117,7 +123,8 @@ describe('contexto a partir de los roles (BE-05-004)', () => {
       userId: 'usuario-a',
       scope: 'tenant',
       tenantId: 'tenant-a',
-      companyIds: ['e-1'],
+      companyAccess: { kind: 'restricted', companyIds: ['e-1'] },
+      roles: [{ id: 'rol-a', name: 'Rol A', type: 'custom' }],
       permissions: ['roles:read'],
     });
     expect(getIdentity).toHaveBeenCalledWith(request);
@@ -130,7 +137,7 @@ describe('contexto a partir de los roles (BE-05-004)', () => {
       ...IDENTITY,
       scope: 'platform',
       tenantId: null,
-      companyIds: [],
+      companyAccess: { kind: 'unrestricted' },
     });
     await expect(provider.getContext({})).resolves.toMatchObject({
       permissions: ['platform-roles:read'],
@@ -148,10 +155,16 @@ describe('contexto a partir de los roles (BE-05-004)', () => {
     });
   });
 
-  it('una identidad de tenant sin tenantId no llega a leer roles', async () => {
+  it.each<[string, object]>([
+    ['de tenant sin tenantId', { tenantId: null }],
+    [
+      'restringida sin empresas (M-1)',
+      { companyAccess: { kind: 'restricted', companyIds: [] } },
+    ],
+  ])('una identidad %s no llega a leer roles', async (_label, overrides) => {
     const { provider, findRoles, findAssignments } = await setup({
       ...IDENTITY,
-      tenantId: null,
+      ...overrides,
     });
     await expect(provider.getContext({})).rejects.toMatchObject({
       code: 'FORBIDDEN',

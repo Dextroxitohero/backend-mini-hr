@@ -12,6 +12,9 @@ export type {
   AuthorizationContext,
   AuthorizationContextProvider,
   AuthorizationIdentity,
+  CompanyAccess,
+  ContextRole,
+  UnrestrictedCompanyAccess,
 } from './authorization-context';
 export { AuthzModule } from './authz.module';
 export type { AuthzModuleOptions } from './authz.module';
@@ -36,6 +39,8 @@ export {
 export { PermissionEvaluator } from './permission-evaluator';
 export { CurrentAuthorization, PermissionsGuard } from './permissions.guard';
 export { PLATFORM_RESOURCES } from './platform-resources';
+export { toPublicAuthorizationContext } from './public-authorization-context';
+export type { PublicAuthorizationContext } from './public-authorization-context';
 export { RBAC_PERMISSIONS } from './rbac-permissions';
 export { resolveEffectivePermissions } from './resolve-effective-permissions';
 export {
@@ -46,7 +51,12 @@ export type {
   RoleAssignmentRecord,
   RoleRecord,
 } from './role-read.repositories';
-export { Public, RequirePermissions, getRouteAccess } from './route-access';
+export {
+  Public,
+  RequirePermissions,
+  RequireSession,
+  getRouteAccess,
+} from './route-access';
 export type { PermissionsByScope, RouteAccess } from './route-access';
 export {
   MEDICAL_RESOURCE_NAMES,

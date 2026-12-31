@@ -7,6 +7,8 @@ export interface RoleRecord {
   readonly scope: 'platform' | 'tenant';
   /** `null` solo en roles de plataforma. */
   readonly tenantId: string | null;
+  readonly name: string;
+  readonly type: 'system' | 'custom';
   readonly active: boolean;
   readonly permissionKeys: readonly string[];
 }

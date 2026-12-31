@@ -19,7 +19,12 @@ const contextOf = (
   scope: ContextScope,
   permissions: string[] = [],
 ): AuthorizationContext => {
-  const base = { userId: 'usuario-a', companyIds: [], permissions };
+  const base = {
+    userId: 'usuario-a',
+    companyAccess: { kind: 'unrestricted' as const },
+    roles: [],
+    permissions,
+  };
   return scope === 'platform'
     ? { ...base, scope, tenantId: null }
     : { ...base, scope, tenantId: 'tenant-a' };
@@ -45,8 +50,22 @@ const MALFORMED: [string, unknown][] = [
   ['tenant sin tenantId', { tenantId: null }],
   ['tenantId vacío', { tenantId: '' }],
   ['plataforma con tenantId', { scope: 'platform' }],
-  ['companyIds ausente', { companyIds: undefined }],
-  ['companyIds con un número', { companyIds: [1] }],
+  ['companyAccess ausente', { companyAccess: undefined }],
+  [
+    'companyIds con un número',
+    { companyAccess: { kind: 'restricted', companyIds: [1] } },
+  ],
+  [
+    'restringido sin empresas (M-1)',
+    { companyAccess: { kind: 'restricted', companyIds: [] } },
+  ],
+  ['roles ausente', { roles: undefined }],
+  ['roles con null', { roles: [null] }],
+  ['rol sin nombre', { roles: [{ id: 'rol-a', type: 'custom' }] }],
+  [
+    'rol de tipo desconocido',
+    { roles: [{ id: 'rol-a', name: 'Rol', type: 'otro' }] },
+  ],
   ['permissions ausente', { permissions: undefined }],
   ['permissions como string', { permissions: 'roles:read' }],
   ['permissions como Set', { permissions: new Set(['roles:read']) }],

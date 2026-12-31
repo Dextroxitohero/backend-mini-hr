@@ -7,9 +7,13 @@ export interface PermissionAlternative {
   readonly permissions: readonly string[];
 }
 
-/** Acceso declarado por una ruta con `@Public` o `@RequirePermissions`. */
+/**
+ * Acceso declarado por una ruta con `@Public`, `@RequireSession` o
+ * `@RequirePermissions`.
+ */
 export type RouteAccess =
   | { readonly kind: 'public' }
+  | { readonly kind: 'session' }
   | {
       readonly kind: 'permissions';
       readonly alternatives: readonly PermissionAlternative[];
@@ -34,6 +38,14 @@ export function getRouteAccess(handler: object): RouteAccess | undefined {
  */
 export function Public(): MethodDecorator {
   return declareAccess({ kind: 'public' });
+}
+
+/**
+ * Ruta que exige una sesión con contexto válido, pero ningún permiso. Solo para
+ * lo que cualquier usuario puede ver de sí mismo: no comprueba nada más.
+ */
+export function RequireSession(): MethodDecorator {
+  return declareAccess({ kind: 'session' });
 }
 
 /**

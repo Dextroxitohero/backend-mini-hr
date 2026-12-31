@@ -11,6 +11,7 @@ import {
   PermissionsGuard,
   Public,
   RequirePermissions,
+  RequireSession,
   assertSameTenant,
   getRouteAccess,
 } from './index';
@@ -41,6 +42,12 @@ class WidgetsController {
 
   @Get('undeclared')
   undeclared() {
+    return { ok: true };
+  }
+
+  @Get('session')
+  @RequireSession()
+  session() {
     return { ok: true };
   }
 
@@ -107,7 +114,8 @@ const tenant = (...permissions: string[]): AuthorizationContext => ({
   userId: 'usuario-a',
   scope: 'tenant',
   tenantId: 'tenant-a',
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
   permissions,
 });
 const self = (...permissions: string[]): AuthorizationContext => ({
@@ -119,7 +127,8 @@ const platform = (...permissions: string[]): AuthorizationContext => ({
   userId: 'usuario-p',
   scope: 'platform',
   tenantId: null,
-  companyIds: [],
+  companyAccess: { kind: 'unrestricted' },
+  roles: [],
   permissions,
 });
 
@@ -197,6 +206,10 @@ describe('PermissionsGuard (BE-05-003)', () => {
 
     it.each<[string, string, AuthorizationContext | undefined, number]>([
       ['@Public sin sesión', `${W}/public`, undefined, 200],
+      ['@RequireSession sin sesión', `${W}/session`, undefined, 401],
+      ['@RequireSession en tenant', `${W}/session`, tenant(), 200],
+      ['@RequireSession en self', `${W}/session`, self(), 200],
+      ['@RequireSession en plataforma', `${W}/session`, platform(), 200],
       ['sin decorador, sin sesión', `${W}/undeclared`, undefined, 403],
       ['sin decorador, con permisos', `${W}/undeclared`, tenant(R, A), 403],
       ['método heredado sin decorador', 'inherited/public', tenant(R), 403],
@@ -276,6 +289,29 @@ describe('PermissionsGuard (BE-05-003)', () => {
     expect(res.cacheControl).toBe('private');
     expect(getContext).toHaveBeenCalledTimes(1);
     expect((await get('widgets/public-context', context)).status).toBe(401);
+  });
+
+  it.each<[string, object]>([
+    ['sin userId', { userId: '' }],
+    ['sin tenantId', { tenantId: null }],
+    [
+      'restringido sin empresas (M-1)',
+      { companyAccess: { kind: 'restricted', companyIds: [] } },
+    ],
+  ])('403 con un contexto %s, también solo con sesión', async (_l, bad) => {
+    await start();
+    const context = {
+      ...tenant('widgets:read'),
+      ...bad,
+    };
+    for (const path of ['widgets/session', 'widgets/context']) {
+      const res = await get(path, context);
+      expect([res.status, res.code, res.cacheControl]).toEqual([
+        403,
+        'FORBIDDEN',
+        'no-store',
+      ]);
+    }
   });
 
   it('si falla la obtención del contexto responde 500 y no concede', async () => {
@@ -394,6 +430,9 @@ describe('@RequirePermissions y @Public (BE-05-003)', () => {
     const required: PermissionsByScope = { tenant: 'widgets:read' };
     expect(() =>
       controllerWith(RequirePermissions(required), Public()),
+    ).toThrow(/SyntheticController\.run declara su acceso más de una vez/);
+    expect(() =>
+      controllerWith(RequireSession(), RequirePermissions(required)),
     ).toThrow(/SyntheticController\.run declara su acceso más de una vez/);
   });
 

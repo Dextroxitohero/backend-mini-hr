@@ -10,6 +10,7 @@ Catálogo central de permisos, contexto de autorización y guard de rutas (05-rb
 | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `@RequirePermissions('roles:read', 'audit:read')`                                            | Exige **todos** los permisos                                                                                   |
 | `@RequirePermissions({ tenant: 'permissions:read', platform: 'platform-permissions:read' })` | Exige los del ámbito del contexto activo; admite una lista por ámbito. Un ámbito que no aparece responde `403` |
+| `@RequireSession()`                                                                          | Exige sesión con un contexto válido, sin ningún permiso. Solo para lo que cualquiera puede ver de sí mismo     |
 | `@Public()`                                                                                  | Sin sesión ni permisos                                                                                         |
 
 Cada contexto solo puede usar permisos de sus ámbitos, aunque declare otros:
@@ -30,7 +31,10 @@ Una ruta montada en el adaptador HTTP o con `app.use` no pasa por los guards. `a
 
 - una ruta no lleva decorador, salvo `GET /api/v1/openapi.json`, la única montada en el adaptador, que en `production` no debe existir;
 - hay una ruta `@Public` distinta de `/health` y `/ready`;
+- hay una ruta `@RequireSession` distinta de `GET /api/v1/permissions/effective`;
 - las capas sin ruta (`app.use`, middleware de Nest) no son exactamente las de la lista cerrada del test, en ese orden y montadas en `/`. Añadir una capa exige añadirla a la lista y justificarla.
+
+En cada entorno vuelve a cargar todos los módulos con ese `NODE_ENV` en el proceso, así que también detecta una capa condicionada por una constante que lo lea al importar.
 
 No cubre lo que se monte fuera de `ApiModule` y `configureHttpApp` (por ejemplo, en `main.ts` o en el servidor HTTP de Node), ni lo que haga por dentro una capa de la lista. Tampoco detecta una capa que copie literalmente el código de una de la lista: varias se reconocen por su código fuente, no por identidad.
 
@@ -38,9 +42,11 @@ No cubre lo que se monte fuera de `ApiModule` y `configureHttpApp` (por ejemplo,
 
 En runtime, el contexto de cada petición se calcula en el servidor:
 
-1. `AuthorizationIdentityProvider` da la identidad de la sesión: usuario, membresía, ámbito, tenant y empresas. No lleva permisos.
+1. `AuthorizationIdentityProvider` da la identidad de la sesión: usuario, membresía, ámbito, tenant y alcance de empresa. No lleva permisos.
 2. `RoleAssignmentReadRepository` y `RoleReadRepository` leen los roles de esa membresía. Todos sus métodos exigen el `tenantId`; `null` lee solo los datos de plataforma.
-3. `resolveEffectivePermissions` une los permisos de los roles activos del mismo ámbito y tenant. Descarta las claves que no están en el catálogo o que no valen en el contexto.
+3. `resolveEffectivePermissions` une los permisos de los roles activos del mismo ámbito y tenant. Descarta las claves que no están en el catálogo o que no valen en el contexto. En `roles` quedan los que aportan al menos un permiso efectivo.
+
+`GET /api/v1/permissions/effective` devuelve ese contexto con la forma de contracts/API.md §11.1, que da `toPublicAuthorizationContext`.
 
 Los adaptadores que registra hoy `AuthzModule.forRoot` no conceden nada:
 
@@ -51,7 +57,19 @@ Los adaptadores que registra hoy `AuthzModule.forRoot` no conceden nada:
 
 Los adaptadores reales los sustituyen en `AuthzModule.forRoot`. Los que guardan datos en memoria solo existen dentro de los `*.spec.ts`.
 
-En una identidad, `companyIds` vacío significa **todo el tenant**. Si una membresía está restringida a empresas y se queda sin ninguna, el adaptador debe denegar, nunca devolver la lista vacía.
+### Alcance de empresa
+
+La identidad y el contexto interno dicen siempre si hay restricción (`companyAccess`, contracts/API.md §11.5):
+
+| `companyAccess`                               | Alcance                                                     | `companyIds` público |
+| --------------------------------------------- | ----------------------------------------------------------- | -------------------- |
+| `{ kind: 'unrestricted' }`                    | Todo el tenant; en plataforma, no aplica                    | `[]`                 |
+| `{ kind: 'restricted', companyIds: ['e-1'] }` | Solo esas empresas                                          | `['e-1']`            |
+| `{ kind: 'restricted', companyIds: [] }`      | Inválido: `403` en toda ruta protegida, antes de leer roles | Nunca se expone      |
+
+Si una membresía restringida se queda sin empresas, el adaptador devuelve `restricted` con la lista vacía, nunca `unrestricted`. El servidor decide con `companyAccess`; el `companyIds` público es solo para responder.
+
+Los roles valen en todas las empresas de la membresía: no se puede tener un rol en una empresa y otro distinto en otra (§11.5).
 
 ## Comprobar un recurso
 
@@ -59,22 +77,26 @@ El guard no conoce el recurso, así que lo comprueba el caso de uso después de 
 
 ```ts
 const document = await this.documents.findById(context.tenantId, documentId);
-assertSameTenant(context, document); // 404 si no existe o es de otro tenant
-if (!this.policy.can(context, 'documents:read', document)) {
-  throw new AppException('FORBIDDEN'); // otra empresa u otro dueño
-}
+this.policy.assertCanAccess(context, 'documents:read', document);
 ```
 
-- El repositorio exige el tenant al buscar; `assertSameTenant` es la segunda barrera.
-- `assertSameTenant` **solo comprueba el tenant**. La empresa y el dueño los comprueba `AccessPolicy.can`.
-- `can` también deniega un recurso de otro tenant, pero solo devuelve `false`. Por eso `assertSameTenant` va antes: otro tenant responde `404`, no `403`, para no revelar que el recurso existe.
+`policy` es `AccessPolicy`. `assertCanAccess` responde (contracts/API.md §11.5):
 
-`can(context, permission, resource)` exige el permiso y además:
+| Caso                                                                                      | Respuesta       |
+| ----------------------------------------------------------------------------------------- | --------------- |
+| Falta el permiso, exista o no el recurso                                                  | `403 FORBIDDEN` |
+| El recurso no existe, o es de otro tenant, de otra empresa o, con `self`, de otro usuario | `404 NOT_FOUND` |
+
+- El `404` es el mismo en todos los casos, para no revelar que el recurso existe, tampoco dentro del mismo tenant. No respondas `403` cuando `can` falle por el recurso.
+- El repositorio exige el tenant al buscar; `assertCanAccess` es la segunda barrera.
+- `assertSameTenant` **solo comprueba el tenant**, no la empresa ni el dueño.
+
+`can(context, permission, resource)` devuelve un booleano, para cuando solo hace falta saberlo. Exige el permiso y además:
 
 | Comprobación | Regla                                                                                                               |
 | ------------ | ------------------------------------------------------------------------------------------------------------------- |
 | Tenant       | `resource.tenantId` es el del contexto                                                                              |
-| Empresa      | Si `context.companyIds` no está vacío, incluye `resource.companyId`. Un recurso sin empresa se deniega              |
+| Empresa      | Si el contexto está restringido, `resource.companyId` es una de sus empresas. Un recurso sin empresa se deniega     |
 | Dueño        | Con un permiso de ámbito `self`, `resource.ownerUserId` es `context.userId`, aunque el contexto activo sea `tenant` |
 
 Sin el tercer argumento solo comprueba el permiso, igual que el guard. Con `undefined` o `null` como recurso, deniega.
