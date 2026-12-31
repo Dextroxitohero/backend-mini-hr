@@ -25,6 +25,7 @@ import type {
 } from '@app/notifications';
 import type { DeadLetterPayload } from '@app/queue';
 import { EmailProcessor } from './email.processor';
+import { removeSecrets } from './remove-secrets';
 
 const OTP = randomBytes(8).toString('hex');
 const TO = 'persona.privada@example.invalid';
@@ -429,6 +430,17 @@ describe('EmailProcessor', () => {
       expect(deadLetters()).toHaveLength(1 - sent);
       if (!sent) expect(job.failedReason).toMatch(/^expired:/);
       expect(JSON.stringify([job, deadLetters(), lines])).not.toContain(OTP);
+    });
+
+    it('si el repaso ya borró sus secretos, el motivo sigue siendo expired', async () => {
+      const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const { enqueue, run, email } = setup();
+      await enqueue(otpEmail);
+      clock.mockReturnValue(now + TTL_MS);
+      await removeSecrets(email.jobs.get(idOf(otpEmail))!);
+      const { job } = await run(idOf(otpEmail));
+      expect(job.failedReason).toMatch(/^expired:/);
     });
 
     it('si vence entre reintentos no vuelve a enviar', async () => {
