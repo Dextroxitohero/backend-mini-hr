@@ -809,6 +809,43 @@ describe('/api/v1/roles (BE-05-005)', () => {
       expect(store.tenants).toEqual([]);
     });
 
+    describe.each([
+      ['NUL', '\u0000'],
+      ['tabulador', '\t'],
+      ['salto de línea', '\n'],
+      ['U+001F', '\u001f'],
+      ['U+007F', '\u007f'],
+    ])('carácter de control %s', (_label, char) => {
+      it.each<[Method, string]>([
+        ['POST', ''],
+        ['PATCH', '/r-1'],
+      ])('%s lo rechaza en name y en description', async (method, path) => {
+        store.roles = [role('r-1')];
+        expect(await call(method, path, { name: `a${char}b` })).toEqual(
+          invalid(['name', 'invalid']),
+        );
+        for (const description of [`a${char}b`, `a${char}`]) {
+          expect(
+            await call(method, path, { name: 'Rol', description }),
+          ).toEqual(invalid(['description', 'invalid']));
+        }
+        expect(store.tenants).toEqual([]);
+      });
+    });
+
+    it('los espacios se recortan antes de buscar caracteres de control', async () => {
+      store.roles = [role('r-1')];
+      const trimmed = { body: { name: 'Rol ~\u0080' } };
+      const body = { name: '\t Rol ~\u0080\r\n', description: ' ~\u0080' };
+      expect(await call('PATCH', '/r-1', body)).toMatchObject(trimmed);
+      store.roles = [];
+      expect(await call('POST', '', body)).toMatchObject(trimmed);
+      // NUL no es un espacio: no se recorta.
+      expect(await call('POST', '', { name: 'Rol\u0000' })).toEqual(
+        invalid(['name', 'invalid']),
+      );
+    });
+
     it.each<[string, object, ReturnType<typeof invalid>]>([
       ['sin nombre', {}, invalid(['name', 'required'])],
       ...[null, 'roles:read', ['roles:read', 1], { 0: 'roles:read' }].map(

@@ -53,12 +53,14 @@ const NAME_SCHEMA = {
   type: 'string',
   minLength: 1,
   maxLength: ROLE_NAME_MAX_LENGTH,
-  description: 'Único en el tenant, sin distinguir mayúsculas.',
+  description:
+    'Único en el tenant, sin distinguir mayúsculas. Sin caracteres de control.',
 } as const;
 const DESCRIPTION_SCHEMA = {
   type: 'string',
   nullable: true,
   maxLength: ROLE_DESCRIPTION_MAX_LENGTH,
+  description: 'Sin caracteres de control, tampoco saltos de línea.',
 } as const;
 
 /** Roles (contracts/API.md §11.2). Los de plataforma son de solo lectura. */

@@ -28,11 +28,12 @@ Se compara con `roleNameKey` (`domain/role-name.ts`): sin espacios en los extrem
 
 El caso de uso no comprueba el nombre antes de escribir, porque otra petición podría usarlo en medio. El adaptador recibe `nameKey` ya calculada y devuelve `name_taken`; en PostgreSQL, con un índice único por tenant y `nameKey`. Del mismo modo, `delete` devuelve `in_use` si el rol se asignó después de consultar `hasAssignments`.
 
-### Detalles que el contrato no fija
+### Entrada y respuesta
 
-- `issue` añadidos a los de §11.4: `unknown_field` (campo que no se admite), `invalid_type` en `body` (falta el cuerpo o no es un objeto), `out_of_range` en `limit`, e `invalid` en `sort`, `type` y `cursor`.
-- Sin `sort`, la lista va por `name`. Un cursor solo vale con el `sort` con el que se obtuvo.
-- Los parámetros de consulta desconocidos se ignoran; los campos desconocidos del cuerpo se rechazan.
+Las reglas y los `issue` son los de contracts/API.md §11.4. Además:
+
+- Si falta el cuerpo o no es un objeto, el error `invalid_type` va en el campo `body`.
+- Los caracteres de control se buscan después de recortar `name`: un tabulador o un salto de línea en los extremos se recorta, y en medio se rechaza. `description` no se recorta, así que no admite ninguno.
 - Un `PATCH` con `{}` pasa por las mismas comprobaciones y devuelve el rol sin guardar ni auditar nada.
 - `description` no aparece en la respuesta si el rol no tiene.
 - Un rol asignado solo a membresías suspendidas también está en uso.

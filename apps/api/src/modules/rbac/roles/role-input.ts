@@ -133,6 +133,9 @@ function readName(value: unknown, issues: Issues): string | undefined {
   if (lengthOf(name) > ROLE_NAME_MAX_LENGTH) {
     issues.push({ field: 'name', issue: 'too_long' });
   }
+  if (hasControlCharacter(name)) {
+    issues.push({ field: 'name', issue: 'invalid' });
+  }
   return name;
 }
 
@@ -148,8 +151,15 @@ function readDescription(
   if (lengthOf(value) > ROLE_DESCRIPTION_MAX_LENGTH) {
     issues.push({ field: 'description', issue: 'too_long' });
   }
+  if (hasControlCharacter(value)) {
+    issues.push({ field: 'description', issue: 'invalid' });
+  }
   return value;
 }
+
+/** U+0000–U+001F y U+007F (§11.4); incluye tabuladores y saltos de línea. */
+const hasControlCharacter = (text: string): boolean =>
+  [...text].some((char) => char <= '\u001f' || char === '\u007f');
 
 /** Caracteres Unicode (code points), no unidades UTF-16 (§11.4). */
 const lengthOf = (text: string): number => [...text].length;
