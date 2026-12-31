@@ -11,6 +11,7 @@ Las specs, el backlog y las decisiones (ADR) viven en el repo `checador` (SDD + 
 | `libs/authz` | Autorización (BE-05-002): catálogo central de permisos `<recurso>:<acción>`, validado al arrancar, y puerto del contexto de autorización. Alias `@app/authz`. |
 | `libs/common` | `X-Request-Id` + contexto por petición, logs JSON con redacción de secretos y envelope de error del contrato (BE-01-004); política de fechas UTC/civil/IANA (BE-01-013, `docs/datetime-policy.md`). Alias `@app/common`. |
 | `libs/config` | Configuración tipada (BE-01-002). Alias `@app/config`. |
+| `libs/notifications` | Envío de correo por el puerto `EmailSender`: adaptador de Resend, o nulo (no envía) sin clave fuera de `production` (BE-07-001). Alias `@app/notifications`. |
 | `libs/queue` | Redis + BullMQ: 5 intentos con backoff exponencial (2/4/8/16 s) y DLQ `<cola>.dlq` con listar/reprocesar/descartar (BE-01-010). Alias `@app/queue`. |
 
 Reglas de frontera (ADR-002): una app nunca importa código de otra app (lo verifica

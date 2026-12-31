@@ -44,6 +44,10 @@ Todo fallo es un `EmailSendError` con `kind`, `code` y, si hubo respuesta, `stat
 
 El mensaje del error es un texto fijo más el estado HTTP o el código del sistema (`ECONNRESET`), pasado por `sanitizeError`. Nunca incluye el texto del proveedor ni el error original: pueden citar al destinatario o la clave.
 
+## Pendiente para BE-07-002
+
+Un `429` por cuota diaria o mensual es `retryable`, igual que uno por exceso de peticiones por segundo, pero la cuota tarda horas o días en renovarse: los reintentos se agotarían antes. BE-07-002 debe distinguirlo o limitar el backoff total. Resend lo indica en el campo `name` de la respuesta (`daily_quota_exceeded`, `monthly_quota_exceeded` o `rate_limit_exceeded`); hoy `EmailSendError` no lo expone y los tres casos llegan como `rate_limited`.
+
 ## Mutaciones
 
 Cada cambio hace fallar al menos un test:
