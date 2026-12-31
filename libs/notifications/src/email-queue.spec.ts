@@ -111,6 +111,8 @@ describe('EmailQueueProducer', () => {
   });
 
   it('respeta la fecha límite propia, hasta 24 h', async () => {
+    // Literal: es lo que Resend recuerda la clave idempotente.
+    expect(MAX_EMAIL_TTL_MS).toBe(24 * 60 * 60 * 1_000);
     const { add, producer } = setup();
     for (const expiresAt of [at(1), at(MAX_EMAIL_TTL_MS)]) {
       await producer.enqueue({ ...request, expiresAt });

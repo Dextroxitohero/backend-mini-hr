@@ -1,0 +1,100 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`CodeTemplateRenderer render invitation v1: asunto, HTML y texto 1`] = `
+"Invitación para unirte a Café & Cía
+---
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#111827">
+<p>Hola, Ana:</p>
+<p>Café &amp; Cía te invita a crear tu cuenta en Mini HR.</p>
+<p><a href="https://app.example.invalid/invitacion?a=1&amp;t=ejemplo" style="display:inline-block;padding:12px 20px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:6px">Aceptar la invitación</a></p>
+<p style="font-size:13px;color:#4b5563">Si el botón no funciona, copia esta dirección en tu navegador:<br>https://app.example.invalid/invitacion?a=1&amp;t=ejemplo</p>
+<p>Este enlace es personal: no lo compartas. Si no esperabas esta invitación, ignora este mensaje.</p>
+</body>
+</html>
+---
+Hola, Ana:
+
+Café & Cía te invita a crear tu cuenta en Mini HR.
+
+Aceptar la invitación:
+https://app.example.invalid/invitacion?a=1&t=ejemplo
+
+Este enlace es personal: no lo compartas. Si no esperabas esta invitación, ignora este mensaje.
+"
+`;
+
+exports[`CodeTemplateRenderer render otp v1: asunto, HTML y texto 1`] = `
+"Tu código de verificación
+---
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#111827">
+<p>Hola, Ana:</p>
+<p>Usa este código para verificar tu identidad:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:4px">012345</p>
+<p>No lo compartas con nadie. Si no lo solicitaste, ignora este mensaje.</p>
+</body>
+</html>
+---
+Hola, Ana:
+
+Usa este código para verificar tu identidad:
+
+012345
+
+No lo compartas con nadie. Si no lo solicitaste, ignora este mensaje.
+"
+`;
+
+exports[`CodeTemplateRenderer render password-recovery v1: asunto, HTML y texto 1`] = `
+"Restablece tu contraseña
+---
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#111827">
+<p>Hola, Ana:</p>
+<p>Recibimos una solicitud para restablecer tu contraseña.</p>
+<p><a href="https://app.example.invalid/recuperar?a=1&amp;t=ejemplo" style="display:inline-block;padding:12px 20px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:6px">Restablecer la contraseña</a></p>
+<p style="font-size:13px;color:#4b5563">Si el botón no funciona, copia esta dirección en tu navegador:<br>https://app.example.invalid/recuperar?a=1&amp;t=ejemplo</p>
+<p>Este enlace es personal: no lo compartas. Si no lo solicitaste, ignora este mensaje: tu contraseña no cambiará.</p>
+</body>
+</html>
+---
+Hola, Ana:
+
+Recibimos una solicitud para restablecer tu contraseña.
+
+Restablecer la contraseña:
+https://app.example.invalid/recuperar?a=1&t=ejemplo
+
+Este enlace es personal: no lo compartas. Si no lo solicitaste, ignora este mensaje: tu contraseña no cambiará.
+"
+`;
+
+exports[`CodeTemplateRenderer render welcome v1: asunto, HTML y texto 1`] = `
+"Te damos la bienvenida a Café & Cía
+---
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#111827">
+<p>Hola, Ana:</p>
+<p>Tu cuenta de Café &amp; Cía en Mini HR ya está lista.</p>
+<p><a href="https://app.example.invalid/login" style="display:inline-block;padding:12px 20px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:6px">Iniciar sesión</a></p>
+<p style="font-size:13px;color:#4b5563">Si el botón no funciona, copia esta dirección en tu navegador:<br>https://app.example.invalid/login</p>
+</body>
+</html>
+---
+Hola, Ana:
+
+Tu cuenta de Café & Cía en Mini HR ya está lista.
+
+Iniciar sesión:
+https://app.example.invalid/login
+"
+`;

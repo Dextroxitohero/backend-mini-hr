@@ -4,6 +4,7 @@ import { Job } from 'bullmq';
 import type { DefaultJobOptions, JobsOptions, Queue } from 'bullmq';
 import { JsonLogger, RequestContext } from '@app/common';
 import {
+  CodeTemplateRenderer,
   EMAIL_QUEUE,
   EmailQueueProducer,
   EmailSendError,
@@ -11,7 +12,6 @@ import {
   EmailTemplateRenderer,
   NullEmailSender,
   ResendEmailSender,
-  UnavailableTemplateRenderer,
   emailJobOptions,
   emailMessageKey,
 } from '@app/notifications';
@@ -112,11 +112,14 @@ class FakeSender extends EmailSender {
 
 class FakeRenderer extends EmailTemplateRenderer {
   readonly render = jest.fn<RenderedEmail, [EmailTemplateRequest]>(
-    ({ template, templateVersion, variables }) => ({
-      subject: `${template} v${templateVersion}`,
-      html: `<p>${Object.values(variables).join(' ')}</p>`,
-      text: Object.values(variables).join(' '),
-    }),
+    ({ template, templateVersion, variables, secrets }) => {
+      const text = Object.values({ ...variables, ...secrets }).join(' ');
+      return {
+        subject: `${template} v${templateVersion}`,
+        html: `<p>${text}</p>`,
+        text,
+      };
+    },
   );
 }
 
@@ -231,7 +234,8 @@ describe('EmailProcessor', () => {
       expect(renderer.render).toHaveBeenCalledWith({
         template: 'otp',
         templateVersion: 2,
-        variables: { firstName: 'Ana', otp: OTP },
+        variables: { firstName: 'Ana' },
+        secrets: { otp: OTP },
       });
       expect(sender.send).toHaveBeenCalledWith({
         to: TO,
@@ -245,9 +249,9 @@ describe('EmailProcessor', () => {
       expect(dlq.jobs.size).toBe(0);
     });
 
-    it('sin plantillas (hasta BE-07-003) falla sin reintentos y sin enviar', async () => {
+    it('una versión de plantilla que no existe falla sin reintentos y sin enviar', async () => {
       const sender = new FakeSender();
-      const { deliver } = setup(sender, new UnavailableTemplateRenderer());
+      const { deliver } = setup(sender, new CodeTemplateRenderer());
       const { job } = await deliver(welcome);
       expect(job.attemptsMade).toBe(1);
       expect(job.failedReason).toMatch(/^template_unavailable:/);
@@ -455,6 +459,67 @@ describe('EmailProcessor', () => {
       await expect(attempt(job)).resolves.toBeUndefined();
       expect(sender.send).toHaveBeenCalledTimes(1);
       expect(job.failedReason).toMatch(/^expired:/);
+    });
+  });
+
+  describe('con las plantillas reales', () => {
+    const FIRST_NAME = 'Nombre-Privado';
+    const real: EmailJobRequest = {
+      ...otpEmail,
+      templateVersion: 1,
+      variables: { firstName: FIRST_NAME },
+    };
+
+    it.each<[string, () => FakeSender | NullEmailSender, string]>([
+      ['enviado', () => new FakeSender(), 'completed'],
+      [
+        'rechazado por el proveedor',
+        () => failing(new EmailSendError('rejected')),
+        'failed',
+      ],
+      ['sin proveedor', () => new NullEmailSender(), 'failed'],
+    ])(
+      '%s: el correo generado no se guarda ni se registra',
+      async (_name, create, state) => {
+        const sender = create();
+        const send = jest.spyOn(sender, 'send');
+        const { enqueue, email, processor, attempt, deadLetters } = setup(
+          sender,
+          new CodeTemplateRenderer(),
+        );
+        await enqueue(real);
+        const job = email.jobs.get(idOf(real))!;
+        const process = jest.spyOn(processor, 'process');
+        await attempt(job);
+        expect(job.state).toBe(state);
+
+        const [{ subject, html, text }] = send.mock.calls[0];
+        expect(html).toContain(OTP);
+        expect(text).toContain(FIRST_NAME);
+        // Lo que BullMQ guarda como resultado del job.
+        const result = process.mock.results[0].value as Promise<unknown>;
+        const returned = await result.catch(() => undefined);
+        const stored = JSON.stringify([job, deadLetters(), returned]);
+        for (const part of [subject, 'verificar tu identidad', OTP]) {
+          expect(stored).not.toContain(part);
+          expect(lines.join()).not.toContain(part);
+        }
+        expect(lines.join()).not.toContain(FIRST_NAME);
+        expect(job.failedReason ?? '').not.toContain(FIRST_NAME);
+      },
+    );
+
+    it('unas variables que la plantilla no acepta fallan sin enviar ni mostrarlas', async () => {
+      const sender = new FakeSender();
+      const { deliver } = setup(sender, new CodeTemplateRenderer());
+      const { job } = await deliver({
+        ...real,
+        variables: { firstName: `${FIRST_NAME}\nBcc: x` },
+      });
+      expect(job.attemptsMade).toBe(1);
+      expect(job.failedReason).toMatch(/^invalid_job:.*firstName/);
+      expect(sender.send).not.toHaveBeenCalled();
+      expect([...lines, ...job.stacktrace].join()).not.toContain(FIRST_NAME);
     });
   });
 

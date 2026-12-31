@@ -1,12 +1,15 @@
-import { EmailSendError } from './email-send-error';
-
 export interface EmailTemplateRequest {
   readonly template: string;
   readonly templateVersion: number;
-  /** Variables y secretos del job, ya juntos. */
   readonly variables: Readonly<Record<string, string>>;
+  /** Aparte de `variables`: un secreto entre ellas se rechaza. */
+  readonly secrets: Readonly<Record<string, string>>;
 }
 
+/**
+ * Puede llevar el OTP o el enlace con token: no se guarda ni se registra, solo
+ * se entrega a `EmailSender`.
+ */
 export interface RenderedEmail {
   readonly subject: string;
   readonly html: string;
@@ -20,11 +23,4 @@ export interface RenderedEmail {
  */
 export abstract class EmailTemplateRenderer {
   abstract render(request: EmailTemplateRequest): RenderedEmail;
-}
-
-/** Hasta BE-07-003 no hay plantillas: todo job falla sin reintentos. */
-export class UnavailableTemplateRenderer extends EmailTemplateRenderer {
-  render(): RenderedEmail {
-    throw new EmailSendError('template_unavailable');
-  }
 }

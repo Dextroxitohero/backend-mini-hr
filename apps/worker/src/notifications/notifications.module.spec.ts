@@ -5,7 +5,9 @@ import { Test } from '@nestjs/testing';
 import type { Queue } from 'bullmq';
 import type { EmailConfig } from '@app/config';
 import {
+  CodeTemplateRenderer,
   EmailSender,
+  EmailTemplateRenderer,
   NullEmailSender,
   ResendEmailSender,
 } from '@app/notifications';
@@ -129,6 +131,7 @@ describe('NotificationsModule en el Worker', () => {
     // El repaso de secretos usa esa cola y empieza al arrancar.
     expect(get(EmailSecretsSweeper)).toBeInstanceOf(EmailSecretsSweeper);
     expect(getJobCountByTypes).toHaveBeenCalled();
+    expect(get(EmailTemplateRenderer)).toBeInstanceOf(CodeTemplateRenderer);
     const processor = get<EmailProcessor>(EmailProcessor);
     expect(processor.worker.name).toBe('email');
     expect(processor.deadLetter.name).toBe('email.dlq');

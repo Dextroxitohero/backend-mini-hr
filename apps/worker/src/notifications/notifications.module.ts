@@ -2,12 +2,12 @@ import { DynamicModule, Module } from '@nestjs/common';
 import { resolveEmailSettings } from '@app/config';
 import type { EmailConfig, EmailQueueConfig } from '@app/config';
 import {
+  CodeTemplateRenderer,
   EMAIL_QUEUE,
   EmailSender,
   EmailTemplateRenderer,
   NullEmailSender,
   ResendEmailSender,
-  UnavailableTemplateRenderer,
   emailJobOptions,
 } from '@app/notifications';
 import { QueueModule } from '@app/queue';
@@ -44,10 +44,7 @@ export class NotificationsModule {
       ],
       providers: [
         { provide: EmailSender, useValue: sender },
-        {
-          provide: EmailTemplateRenderer,
-          useClass: UnavailableTemplateRenderer,
-        },
+        { provide: EmailTemplateRenderer, useClass: CodeTemplateRenderer },
         EmailProcessor,
         EmailSecretsSweeper,
       ],

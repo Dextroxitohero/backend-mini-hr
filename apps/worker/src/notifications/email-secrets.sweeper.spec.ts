@@ -148,6 +148,46 @@ describe('EmailSecretsSweeper', () => {
     expect(queue.getJobs).toHaveBeenCalledTimes(4);
   });
 
+  it('no se salta los antiguos si terminan jobs durante el repaso (L-1)', async () => {
+    const oldest = queue.seed('completed', MINUTE, NOW - 60 * MINUTE);
+    for (let i = 1; i < 100; i++) {
+      queue.seed('completed', MINUTE, NOW - 60 * MINUTE + i);
+    }
+    // Termina uno entre el conteo y la lectura de la primera página.
+    const { getJobs } = queue;
+    const read = getJobs.getMockImplementation()!;
+    getJobs.mockImplementationOnce((...args) => {
+      queue.seed('completed', MINUTE, NOW);
+      return read(...args);
+    });
+    await sweeper.sweep();
+    expect(hasSecret(oldest)).toBe(false);
+    expect(queue.jobs.some(hasSecret)).toBe(false);
+  });
+
+  it.each([
+    ['dentro del margen de 5 min', 5 * MINUTE, false],
+    ['fuera del margen', 5 * MINUTE + 1, true],
+  ])(
+    'un job terminado con el reloj atrasado, %s (L-3)',
+    async (_name, behind, kept) => {
+      await sweeper.sweep();
+      const job = queue.seed('completed', 10 * MINUTE, NOW - behind);
+      await sweeper.sweep();
+      expect(hasSecret(job)).toBe(kept);
+    },
+  );
+
+  it('unos datos no válidos se limpian una sola vez (L-2)', async () => {
+    const job = queue.seed('completed', MINUTE, NOW);
+    job.data = { otp: OTP };
+    await sweeper.sweep();
+    await sweeper.sweep();
+    expect(job.data).toEqual({ invalid: true });
+    expect(queue.updateData).toHaveBeenCalledTimes(1);
+    expect(lines).toHaveLength(1);
+  });
+
   it('si un borrado falla sigue con los demás y lo repite, aunque sea antiguo', async () => {
     const jobs = [1, 2].map((hours) =>
       queue.seed('failed', MINUTE, NOW - hours * 60 * MINUTE),

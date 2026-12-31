@@ -109,9 +109,14 @@ export class EmailSecretsSweeper
   private async *jobs(
     state: (typeof PENDING | typeof FINISHED)[number],
   ): AsyncGenerator<Job> {
-    // El final lo marca el total: `getJobs` omite los ids sin job.
-    const total = await this.queue.getJobCountByTypes(state);
-    for (let start = 0; start < total; start += PAGE_SIZE) {
+    // El final lo marca el total: `getJobs` omite los ids sin job. Se lee en
+    // cada página porque los jobs que terminan entretanto se ponen al principio
+    // y desplazan a los antiguos; repetir alguno no importa.
+    for (
+      let start = 0;
+      start < (await this.queue.getJobCountByTypes(state));
+      start += PAGE_SIZE
+    ) {
       if (this.closing) return;
       yield* (await this.queue.getJobs(
         [state],

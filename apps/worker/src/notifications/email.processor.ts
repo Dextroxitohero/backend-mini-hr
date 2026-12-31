@@ -100,7 +100,8 @@ export class EmailProcessor extends DeadLetterProcessor<
       const { subject, html, text } = this.renderer.render({
         template: job.template,
         templateVersion: job.templateVersion,
-        variables: { ...job.variables, ...job.secrets },
+        variables: job.variables,
+        secrets: job.secrets ?? {},
       });
       return { subject, html, text };
     } catch (error) {

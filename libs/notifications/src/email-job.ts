@@ -2,6 +2,7 @@ import { parseInstant } from '@app/common';
 import { isJobEnvelope, redactSecrets } from '@app/queue';
 import { isRecipient } from './email-sender';
 import { EmailSendError } from './email-send-error';
+import { isTemplateSecret } from './email-templates';
 
 type Values = Readonly<Record<string, string>>;
 
@@ -85,10 +86,14 @@ function parseExpiresAt(value: unknown): string {
   }
 }
 
-/** ¿Parece un secreto? Por el nombre, o por ser una URL con credenciales. */
+/**
+ * ¿Parece un secreto? Por el nombre, porque una plantilla lo declara así, o por
+ * ser una URL con credenciales.
+ */
 function looksSecret([name, text]: [string, string]): boolean {
   return (
     SECRET_VARIABLE.test(name) ||
+    isTemplateSecret(name) ||
     (text.includes('://') && redactSecrets(text) !== text)
   );
 }
@@ -167,13 +172,22 @@ export function isEmailJobExpired(data: unknown, now = Date.now()): boolean {
   }
 }
 
+/** ¿Es ya lo que deja `payloadWithoutSecrets` en unos datos no válidos? */
+function isInvalidMark(payload: unknown): boolean {
+  return (
+    isObject(payload) &&
+    payload.invalid === true &&
+    Object.keys(payload).length === 1
+  );
+}
+
 function payloadWithoutSecrets(payload: unknown): unknown {
   let job: EmailJobPayload;
   try {
     job = parseEmailJob(payload);
   } catch {
     // No se sabe qué contiene y tampoco se podría reenviar.
-    return { invalid: true };
+    return isInvalidMark(payload) ? payload : { invalid: true };
   }
   if (!job.secrets) return payload;
   const { secrets, ...rest } = job;

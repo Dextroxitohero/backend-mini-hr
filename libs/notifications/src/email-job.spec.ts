@@ -136,6 +136,9 @@ describe('parseEmailJob', () => {
     ['api_key', otp],
     ['apiKey', otp],
     ['link', `https://app.example.invalid/reset?token=${otp}`],
+    // Por la plantilla que lo declara: ni el nombre ni la URL lo delatan.
+    ['resetUrl', `https://app.example.invalid/reset/${otp}`],
+    ['invitationUrl', `https://app.example.invalid/i/${otp}`],
   ])('rechaza un secreto en variables (%s) sin mostrarlo', (name, value) => {
     const error = rejection({ variables: { [name]: value } });
     expect(error.code).toBe('invalid_job');
@@ -209,5 +212,16 @@ describe('withoutEmailSecrets', () => {
       wrapJobData({ invalid: true }, context),
     );
     expect(withoutEmailSecrets({ otp })).toEqual({ invalid: true });
+  });
+
+  it('unos datos no válidos ya descartados devuelven el mismo objeto (L-2)', () => {
+    for (const data of [{ otp }, wrapJobData({ otp }, context)]) {
+      const clean = withoutEmailSecrets(data);
+      expect(withoutEmailSecrets(clean)).toBe(clean);
+    }
+    // Solo si no lleva nada más.
+    for (const extra of [{ invalid: true, otp }, { invalid: otp }]) {
+      expect(withoutEmailSecrets(extra)).toEqual({ invalid: true });
+    }
   });
 });
