@@ -27,7 +27,6 @@ export const DENIAL_CODES = {
   platform_permission_in_tenant_role: 'RBAC_PRIVILEGE_ESCALATION',
   permission_not_held: 'RBAC_PRIVILEGE_ESCALATION',
   platform_role_self_assignment: 'RBAC_PRIVILEGE_ESCALATION',
-  platform_role_assignment: 'RBAC_PRIVILEGE_ESCALATION',
   /** Un actor restringido a empresas no crea, edita ni elimina roles. */
   company_restricted_actor: 'RBAC_PRIVILEGE_ESCALATION',
   /** Membresía fuera de las empresas del actor: no se revela (§11.5). */
@@ -117,37 +116,34 @@ export function checkRoleAssignment(
   membership: TargetMembership,
   catalog: PermissionCatalog,
 ): GrantDenial | undefined {
+  // Primero la membresía: fuera de alcance, nada de lo demás debe revelarla.
+  const outOfScope = checkMembershipScope(actor, membership);
+  if (outOfScope) return outOfScope;
+
   const keys = copyStringList(role.permissionKeys);
   if (
-    !isAuthorizationContext(actor) ||
     !keys ||
     !isTenantOf(role.scope, role.tenantId) ||
-    !isId(membership.userId) ||
-    !(membership.tenantId === null || isId(membership.tenantId))
+    !isId(membership.userId)
   ) {
     return deny('invalid_input');
   }
-
-  const platformRole = role.scope === 'platform';
-  if (platformRole && membership.userId === actor.userId) {
+  if (role.scope === 'platform' && membership.userId === actor.userId) {
     return deny('platform_role_self_assignment');
   }
-  // Antes que el resto: de un recurso fuera de alcance no se revela nada.
-  const isForeign = (tenantId: string | null) =>
-    tenantId !== null && tenantId !== actor.tenantId;
   if (
+    role.scope === 'tenant' &&
     actor.scope !== 'platform' &&
-    (isForeign(role.tenantId) || isForeign(membership.tenantId))
+    role.tenantId !== actor.tenantId
   ) {
     return deny('out_of_scope');
   }
-  if (!coversCompanies(actor, membership)) return deny('company_not_held');
-  if (platformRole !== (membership.tenantId === null)) {
+  // Defensa en profundidad: ningún endpoint llega aquí mientras rija D-9 (§11.5).
+  if ((role.scope === 'platform') !== (membership.tenantId === null)) {
     return deny('scope_mismatch');
   }
+  // Tampoco se asignan roles de plataforma desde plataforma (D-9).
   if (actor.scope !== 'tenant') return deny('actor_scope_not_allowed');
-  // Ninguna asignación de plataforma está habilitada en esta versión (D-9).
-  if (platformRole) return deny('platform_role_assignment');
   return holdsAll(actor, keys, catalog)
     ? undefined
     : deny('permission_not_held');
@@ -162,12 +158,9 @@ export function checkRoleRevocation(
   role: TargetRole,
   membership: TargetMembership,
 ): GrantDenial | undefined {
-  const denial = checkTenantRole(actor, role);
-  if (denial) return denial;
-  if (membership.tenantId !== actor.tenantId) return deny('out_of_scope');
-  return coversCompanies(actor, membership)
-    ? undefined
-    : deny('company_not_held');
+  return (
+    checkMembershipScope(actor, membership) ?? checkTenantRole(actor, role)
+  );
 }
 
 const deny = (reason: DenialReason): GrantDenial => ({ reason });
@@ -203,6 +196,18 @@ const checkUnrestricted = (
   actor.companyAccess.kind === 'unrestricted'
     ? undefined
     : deny('company_restricted_actor');
+
+/** La membresía es del tenant del actor y está dentro de sus empresas. */
+function checkMembershipScope(
+  actor: AuthorizationContext,
+  membership: TargetMembership,
+): GrantDenial | undefined {
+  if (!isAuthorizationContext(actor)) return deny('invalid_input');
+  if (membership.tenantId !== actor.tenantId) return deny('out_of_scope');
+  return coversCompanies(actor, membership)
+    ? undefined
+    : deny('company_not_held');
+}
 
 /**
  * `true` si el actor no está restringido o si tiene todas las empresas de la

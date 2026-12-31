@@ -250,29 +250,43 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       const record = jest.fn().mockResolvedValue(undefined);
       const grants = await authorizer(record);
       const outside = { ...MEMBERSHIP, companyAccess: companyAccess as never };
-      const otherTenant = { ...MEMBERSHIP, tenantId: 'tenant-b' };
+      const memberships = [
+        outside,
+        { ...outside, userId: ACTOR.userId },
+        { ...MEMBERSHIP, tenantId: 'tenant-b' },
+        { ...MEMBERSHIP, tenantId: null },
+      ];
+      // Tampoco cambia la respuesta el rol: con un permiso que el actor no
+      // tiene, de plataforma o con datos corruptos.
+      const roles = [
+        ROLE,
+        PLATFORM_ROLE,
+        { ...ROLE, permissionKeys: undefined as never },
+      ];
       // Lo que lanza un caso de uso si el repositorio no encuentra la membresía.
       const missing = normalizeException(new AppException('NOT_FOUND'));
       expect(missing).toMatchObject({ status: 404, code: 'NOT_FOUND' });
 
-      // `ROLE` tiene un permiso que el actor no: tampoco eso cambia la respuesta.
-      for (const membership of [outside, otherTenant]) {
-        for (const attempt of [
-          () => grants.assertCanAssignRole(RESTRICTED_ACTOR, ROLE, membership),
-          () => grants.assertCanRevokeRole(RESTRICTED_ACTOR, ROLE, membership),
-        ]) {
-          expect(normalizeException(errorOf(attempt))).toStrictEqual(missing);
+      for (const membership of memberships) {
+        for (const role of roles) {
+          const attempts = [
+            () =>
+              grants.assertCanAssignRole(RESTRICTED_ACTOR, role, membership),
+            () =>
+              grants.assertCanRevokeRole(RESTRICTED_ACTOR, role, membership),
+          ];
+          const responses = attempts.map((attempt) =>
+            normalizeException(errorOf(attempt)),
+          );
+          expect(responses).toStrictEqual([missing, missing]);
         }
       }
       const audited = record.mock.calls as [AuditEvent][];
-      expect(audited.map(([{ outcome, reason }]) => [outcome, reason])).toEqual(
-        [
-          ['denied', 'company_not_held'],
-          ['denied', 'company_not_held'],
-          ['denied', 'out_of_scope'],
-          ['denied', 'out_of_scope'],
-        ],
-      );
+      const perMembership = roles.length * 2;
+      expect(audited.map(([{ reason }]) => reason)).toEqual([
+        ...Array<string>(2 * perMembership).fill('company_not_held'),
+        ...Array<string>(2 * perMembership).fill('out_of_scope'),
+      ]);
     },
   );
 

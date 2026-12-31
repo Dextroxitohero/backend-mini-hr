@@ -217,21 +217,18 @@ describe('política de escalamiento (BE-05-007)', () => {
       );
     });
 
-    it.each<[string, AuthorizationContext]>([
-      ['tenant', reader],
-      ['plataforma', platformActor],
-    ])('deniega el desajuste de ámbito en los dos sentidos: %s', (_l, by) => {
-      expect(assign(by, role([], PLATFORM), membership())).toBe(
+    it('deniega el desajuste de ámbito en los dos sentidos', () => {
+      const platformMembership = membership({ tenantId: null });
+      expect(assign(reader, role([], PLATFORM), membership())).toBe(
         'scope_mismatch',
       );
-      expect(assign(by, role([]), membership({ tenantId: null }))).toBe(
+      expect(assign(platformActor, role([]), platformMembership)).toBe(
         'scope_mismatch',
       );
     });
 
     it.each<[string, AuthorizationContext, string | null]>([
       ['en su membresía de tenant', reader, 'tenant-a'],
-      ['en una membresía de plataforma', reader, null],
       ['desde plataforma', platformActor, null],
     ])(
       'nadie se autoasigna un rol de plataforma: %s',
@@ -245,9 +242,7 @@ describe('política de escalamiento (BE-05-007)', () => {
 
     it('no se asignan roles de plataforma a otro usuario', () => {
       const to = membership({ tenantId: null });
-      expect(assign(reader, role([], PLATFORM), to)).toBe(
-        'platform_role_assignment',
-      );
+      expect(assign(reader, role([], PLATFORM), to)).toBe('out_of_scope');
       expect(assign(platformActor, role([], PLATFORM), to)).toBe(
         'actor_scope_not_allowed',
       );
@@ -259,7 +254,7 @@ describe('política de escalamiento (BE-05-007)', () => {
         'actor_scope_not_allowed',
       );
       expect(assign(platformActor, role([]), membership())).toBe(
-        'actor_scope_not_allowed',
+        'out_of_scope',
       );
     });
 
@@ -271,9 +266,11 @@ describe('política de escalamiento (BE-05-007)', () => {
       expect(assign(reader, role([]), membership(foreign))).toBe(
         'out_of_scope',
       );
-      // Antes que el desajuste de ámbito, que revelaría que el rol existe.
+      expect(assign(reader, role([]), membership({ tenantId: null }))).toBe(
+        'out_of_scope',
+      );
       expect(
-        assign(reader, role([], foreign), membership({ tenantId: null })),
+        assign(reader, role([]), membership({ tenantId: undefined })),
       ).toBe('out_of_scope');
     });
 
@@ -282,7 +279,6 @@ describe('política de escalamiento (BE-05-007)', () => {
       ['rol de plataforma con tenantId', { scope: 'platform' }, {}],
       ['rol sin lista de permisos', { permissionKeys: undefined }, {}],
       ['membresía sin usuario', {}, { userId: undefined }],
-      ['membresía sin tenantId', {}, { tenantId: undefined }],
     ])('deniega datos fuera de tipo: %s', (_label, roleData, to) => {
       expect(assign(reader, role([], roleData), membership(to))).toBe(
         'invalid_input',
@@ -422,10 +418,15 @@ describe('política de escalamiento (BE-05-007)', () => {
 
     it('una membresía fuera de alcance se deniega antes que lo demás', () => {
       const to = membership({ companyAccess: only('e-9') });
-      for (const target of [role(['audit:read']), role([], PLATFORM)]) {
-        expect(checkRoleAssignment(by, target, to, catalog)).toEqual({
-          reason: 'company_not_held',
-        });
+      for (const target of [
+        role(['audit:read']),
+        role([], PLATFORM),
+        role([], { tenantId: 'tenant-b' }),
+        role([], { permissionKeys: undefined }),
+      ]) {
+        const denied = { reason: 'company_not_held' };
+        expect(checkRoleAssignment(by, target, to, catalog)).toEqual(denied);
+        expect(checkRoleRevocation(by, target, to)).toEqual(denied);
       }
     });
 
