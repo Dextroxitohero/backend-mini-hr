@@ -2,7 +2,10 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import type { ApiConfig } from '@app/config';
 import { HealthModule } from './health';
-import { NotificationsModule } from './modules/notifications';
+import {
+  NOTIFICATIONS_PERMISSIONS,
+  NotificationsModule,
+} from './modules/notifications';
 import { RbacModule } from './modules/rbac';
 
 /**
@@ -30,8 +33,9 @@ export class ApiModule {
         }),
         // Catálogo de permisos, GET /api/v1/permissions (BE-05-002) y guard
         // global de permisos para todas las rutas (BE-05-003).
-        RbacModule.forRoot(),
-        // Preferencias de notificación propias (BE-07-006).
+        RbacModule.forRoot({ permissions: [NOTIFICATIONS_PERMISSIONS] }),
+        // Preferencias de notificación propias (BE-07-006) y registro de
+        // mensajes (BE-07-004).
         NotificationsModule,
       ],
     };

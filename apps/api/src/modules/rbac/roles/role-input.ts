@@ -1,10 +1,6 @@
 import { copyStringList } from '@app/authz';
-import {
-  hasControlCharacter,
-  readBody,
-  validationFailed,
-} from '../request-input';
-import type { Fields, Issues } from '../request-input';
+import { hasControlCharacter, readBody, validationFailed } from '@app/common';
+import type { Fields, Issues } from '@app/common';
 import { ROLE_SORTS, decodeRoleCursor } from './role-cursor';
 import type { RoleSort } from './role-cursor';
 import type { RolePosition, RoleSummary } from './role.repository';

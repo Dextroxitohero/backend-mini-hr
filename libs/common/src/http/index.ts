@@ -16,3 +16,11 @@ export {
 } from './request-context';
 export type { RequestContextStore } from './request-context';
 export { requestContextMiddleware } from './request-context.middleware';
+export {
+  MAX_UNKNOWN_FIELD_ISSUES,
+  hasControlCharacter,
+  readBody,
+  rejectUnknownFields,
+  validationFailed,
+} from './request-input';
+export type { Fields, Issues } from './request-input';

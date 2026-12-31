@@ -41,6 +41,28 @@ const CASES: Readonly<
 };
 const CODES = Object.keys(CASES) as EmailTemplateCode[];
 
+/** Lo que un cliente de correo puede convertir en enlace (L-2). */
+const ADDRESSES = [
+  'Entra en https://malo.invalid/x',
+  'http://10.0.0.1',
+  '//malo',
+  'www.malo.invalid',
+  'Premio en malo.com',
+  'MALO.COM.MX/x',
+  'soporte@malo.com',
+  'malo.xn--p1ai',
+  'пример.рф',
+  '例え.テスト',
+  // Otros puntos y barras, y caracteres invisibles en medio.
+  'malo．com',
+  'malo。com',
+  'malo｡com',
+  'malo․com',
+  '／／malo',
+  'malo\u200b.\u2060com',
+  'malo.c\u00adom',
+];
+
 const renderer = new CodeTemplateRenderer();
 
 /** `overrides` sustituye valores; `undefined` quita el campo. */
@@ -159,7 +181,7 @@ describe('CodeTemplateRenderer', () => {
     const PAYLOADS = [
       '<script>alert(1)</script>',
       '<img src=x onerror=alert(1)>',
-      '"><a href="https://malo.invalid">x</a>',
+      '"><a href="/malo">x</a>',
       `' onmouseover='alert(1)`,
       '" onmouseover="alert(1)',
       '</p></body></html>',
@@ -249,7 +271,7 @@ describe('CodeTemplateRenderer', () => {
       ).toContain(resetUrl);
     });
 
-    it.each(['?t=abc', '#abc'])(
+    it.each(['?t=abc', '#abc', ';t=abc', '/t=abc'])(
       'un enlace de variables no admite %s, donde iría un token',
       (suffix) => {
         const error = failure(
@@ -331,6 +353,7 @@ describe('CodeTemplateRenderer', () => {
           ['vacío', ''],
           ['espacios', '   '],
           ['largo', 'x'.repeat(121)],
+          ...ADDRESSES.map((address) => ['dirección', address]),
           ['no textual', 1],
         ].map(([kind, value]) => ({ ...field, kind, value })),
       ),
@@ -341,13 +364,22 @@ describe('CodeTemplateRenderer', () => {
       expect(inspect(error)).not.toContain('Bcc');
     });
 
-    it.each(['José Ángel Ñandú', "O'Brien", '李小龍', 'x'.repeat(120)])(
-      'acepta el nombre %s',
-      (firstName) => {
-        const { text } = render('otp', { variables: { firstName } });
-        expect(text).toContain(`Hola, ${firstName}:`);
-      },
-    );
+    it.each([
+      'José Ángel Ñandú',
+      "O'Brien",
+      '李小龍',
+      'x'.repeat(120),
+      // Puntos y barras que no forman una dirección.
+      'Ma. Fernanda',
+      'J.R.R. Tolkien',
+      'Acero, S.A. de C.V.',
+      'Grupo 3.5',
+      'Altas/Bajas',
+      'Continuará...sí',
+    ])('acepta el nombre %s', (firstName) => {
+      const { text } = render('otp', { variables: { firstName } });
+      expect(text).toContain(`Hola, ${firstName}:`);
+    });
 
     it.each(['123', '1'.repeat(17), '12 34', '12-34', '1234\n', '', 123456])(
       'rechaza el OTP %j sin mostrarlo',

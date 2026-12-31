@@ -18,10 +18,26 @@ const OTP = /^[A-Za-z0-9]{4,16}$/;
 const MAX_NAME_LENGTH = 120;
 const MAX_URL_LENGTH = 1_000;
 
+/** Caracteres que no se ven y podrían partir un dominio. */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
+/** `//` de una URL, o un dominio: un punto entre letras o dígitos y 2+ letras. */
+const ADDRESS = /\/\/|[\p{L}\p{M}\p{N}][.\u3002]\p{L}[\p{L}\p{M}]/u;
+
+/**
+ * Muchos clientes de correo convierten en enlace una dirección escrita como
+ * texto: quien controle un nombre podría usar el correo para phishing. NFKC
+ * iguala los puntos y barras de otros anchos. También rechaza una abreviatura
+ * sin espacio («Ma.Fernanda»): no se distingue de un dominio.
+ */
+const hasAddress = (value: string): boolean =>
+  ADDRESS.test(value.normalize('NFKC').replace(INVISIBLE, ''));
+
+/** Nombre de persona o empresa. */
 const name: Rule = (value) =>
   value.trim() !== '' &&
   value.length <= MAX_NAME_LENGTH &&
-  !UNSAFE_TEXT.test(value);
+  !UNSAFE_TEXT.test(value) &&
+  !hasAddress(value);
 
 const otpCode: Rule = (value) => OTP.test(value);
 
@@ -38,8 +54,12 @@ const secretUrl: Rule = (value) => {
   return username === '' && password === '';
 };
 
-/** Enlace sin secretos: sin query ni fragmento, donde suele ir un token. */
-const publicUrl: Rule = (value) => secretUrl(value) && !/[?#]/.test(value);
+/**
+ * Enlace sin secretos: sin query, fragmento ni parámetros de ruta (`;t=`), donde
+ * suele ir un token. Uno en la propia ruta no se distingue: el enlace debe salir
+ * de la configuración del servidor.
+ */
+const publicUrl: Rule = (value) => secretUrl(value) && !/[?#;=]/.test(value);
 
 type Block =
   | { readonly text: string }
@@ -191,6 +211,19 @@ function check(
   }
 }
 
+/**
+ * Comprueba que la plantilla existe y que los valores son los que declara, ni
+ * uno más. Se usa al encolar y al generar. Lanza `EmailSendError`, sin valores.
+ */
+export function assertTemplateValues(request: EmailTemplateRequest): Template {
+  const { template: code, templateVersion, variables, secrets } = request;
+  const template = REGISTRY.get(`${code}@${templateVersion}`);
+  if (!template) throw new EmailSendError('template_unavailable');
+  check('variables', template.variables, variables);
+  check('secrets', template.secrets, secrets);
+  return template;
+}
+
 const ENTITIES: Readonly<Record<string, string>> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -242,12 +275,11 @@ function toText(body: readonly Block[]): string {
 /** Plantillas en código (BE-07-003). No guarda ni registra nada. */
 export class CodeTemplateRenderer extends EmailTemplateRenderer {
   render(request: EmailTemplateRequest): RenderedEmail {
-    const { template: code, templateVersion, variables, secrets } = request;
-    const template = REGISTRY.get(`${code}@${templateVersion}`);
-    if (!template) throw new EmailSendError('template_unavailable');
-    check('variables', template.variables, variables);
-    check('secrets', template.secrets, secrets);
-    const { subject, body } = template.content({ ...variables, ...secrets });
+    const { variables, secrets } = request;
+    const { subject, body } = assertTemplateValues(request).content({
+      ...variables,
+      ...secrets,
+    });
     return { subject, html: toHtml(body), text: toText(body) };
   }
 }

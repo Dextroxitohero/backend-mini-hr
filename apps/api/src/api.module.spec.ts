@@ -267,6 +267,9 @@ describe('ApiModule', () => {
           'GET /api/v1/role-assignments',
           'POST /api/v1/role-assignments',
           'DELETE /api/v1/role-assignments/:membershipId/:roleId',
+          'GET /api/v1/notifications/messages',
+          'GET /api/v1/notifications/messages/:messageId',
+          'POST /api/v1/notifications/messages/:messageId/retry',
         ]);
       });
 

@@ -1,5 +1,28 @@
 # 07-notifications (API)
 
+## Registro de mensajes: `/api/v1/notifications/messages`
+
+Lista, detalle y reintento (contracts/API.md §12.2), en `messages/`. El puerto, el envío y las reglas del reintento están en `@app/notifications` (`libs/notifications/README.md`).
+
+**En runtime, una petición con sesión y permiso responde `503`** hasta que haya persistencia (ADR-009): `UnavailableMessageStore`. La API tampoco se conecta a la cola `email` (`UnavailableEmailJobQueue`). Al añadir la persistencia hay que registrar aquí la cola con `emailJobOptions`, proveer `EmailQueueProducer` como `EmailJobQueue` y añadir `emailQueueConfigSchema` a la configuración de la API.
+
+### Orden de las comprobaciones
+
+| Paso | Respuesta                                                                                                                                             |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Sesión `401`; permiso `403`: `notifications:read`, o `notifications:retry` para reintentar. Son permisos de tenant: plataforma y `self` reciben `403` |
+| 2    | Consulta inválida `400`, con todos los errores. Un id que no es un UUID `404`                                                                         |
+| 3    | Lectura: `503` sin persistencia                                                                                                                       |
+| 4    | No existe, es de otro tenant o de una empresa fuera del alcance: `404`                                                                                |
+| 5    | Solo al reintentar: `409 CONFLICT` si no es reintentable; `503` si falla la cola                                                                      |
+
+- **Empresas:** una membresía restringida solo ve los mensajes de sus empresas; no los de todo el tenant (`companyId: null`).
+- **Reintento:** no lee el cuerpo ni `Idempotency-Key`. La clave la genera el servidor.
+- **Respuesta:** solo los campos de §12.1. El destino se enmascara otra vez al responder. El motivo del fallo y el proveedor no salen: no están en el contrato.
+- **Consulta:** `limit` fuera de 1–100 → `out_of_range`; `status`, `channel`, `eventType`, `sort` o `cursor` no válidos → `invalid`. Los parámetros desconocidos se ignoran. Un cursor vale con el `sort` con que se emitió.
+
+Los permisos están en `notifications.permissions.ts` y se registran en `ApiModule`.
+
 ## Preferencias propias: `/api/v1/notification-preferences`
 
 `GET` y `PUT` (contracts/API.md §12.2), en `preferences/`. Solo exigen sesión: cada usuario gestiona las suyas en su tenant. El catálogo de eventos, el puerto y las reglas están en `@app/notifications`, porque también los usará quien encole mensajes.
@@ -37,7 +60,7 @@ Enviar un crítico con `allowed: true` es válido. Un registro guardado que desa
 | `too_long`      | Más elementos que combinaciones hay en el catálogo (4). No se revisan los elementos |
 | `invalid`       | Evento o canal fuera del catálogo                                                   |
 | `duplicate`     | Combinación repetida, aunque el valor coincida                                      |
-| `unknown_field` | Campo no admitido, en el cuerpo o en un elemento                                    |
+| `unknown_field` | Campo no admitido, en el cuerpo o en un elemento. Solo se detallan los 20 primeros  |
 
 ## Mutaciones comprobadas (BE-07-006)
 
@@ -86,3 +109,13 @@ Son 36. Cada cambio, aplicado por separado, hace fallar al menos un test:
   - Permitir siempre
   - Permitir si la lectura falla
   - Decidir con cualquier tipo de evento
+
+## Mutaciones comprobadas (BE-07-004)
+
+Las de la API; el resto está en `libs/notifications/README.md`:
+
+- **Alcance:** detalle o reintento sin `assertCanAccess`; lista sin la segunda barrera o sin filtrar por empresa; id sin comprobar.
+- **Respuesta:** destino sin enmascarar; devolver el registro entero; `retryable` tal como está guardado; reintento con `201`; sin `no-store`.
+- **Consulta:** cursor de otro orden; `limit` sin máximo; ignorar un filtro inválido; orden ascendente por defecto.
+- **Permisos y runtime:** reintento con el permiso de lectura; `ApiModule` sin registrar los permisos; runtime vacío en vez de `503`.
+- **`details`:** sin límite de `unknown_field`; límite por elemento y no por petición.

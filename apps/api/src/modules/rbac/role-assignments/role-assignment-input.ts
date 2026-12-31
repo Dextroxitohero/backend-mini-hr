@@ -1,10 +1,6 @@
 import { isId } from '@app/authz';
-import {
-  hasControlCharacter,
-  readBody,
-  validationFailed,
-} from '../request-input';
-import type { Fields, Issues } from '../request-input';
+import { hasControlCharacter, readBody, validationFailed } from '@app/common';
+import type { Fields, Issues } from '@app/common';
 
 /** Cuerpo de `POST /role-assignments`, validado. */
 export interface AssignRoleInput {

@@ -19,6 +19,8 @@ export type { EmailJobPayload, EmailJobRequest } from './email-job';
 export {
   EMAIL_JOB_NAME,
   EMAIL_QUEUE,
+  EMAIL_WORKER_HEARTBEAT,
+  EmailJobQueue,
   EmailQueueProducer,
   MAX_EMAIL_TTL_MS,
   emailJobOptions,
@@ -44,6 +46,31 @@ export type {
   FetchLike,
   ResendEmailSenderOptions,
 } from './resend-email-sender';
+// Registro de mensajes, envío y reintento (BE-07-004).
+export {
+  MESSAGE_STATUSES,
+  MessageRepository,
+  MessageStatusWriter,
+  toAttempted,
+  toDelivered,
+  toFailed,
+  toSent,
+} from './messages';
+export type {
+  MessageChanges,
+  MessageDelivery,
+  MessageFailureReason,
+  MessageListQuery,
+  MessagePosition,
+  MessageStatus,
+  MessageTransition,
+  NotificationMessageRecord,
+} from './messages';
+export { NotificationSender } from './notification-sender';
+export type {
+  NotificationOutcome,
+  NotificationRequest,
+} from './notification-sender';
 // Preferencias por tipo de evento (BE-07-006).
 export {
   NOTIFICATION_CHANNELS,

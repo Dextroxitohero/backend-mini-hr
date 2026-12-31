@@ -6,17 +6,20 @@ import {
   EMAIL_QUEUE,
   EmailSender,
   EmailTemplateRenderer,
+  MessageStatusWriter,
   NullEmailSender,
   ResendEmailSender,
   emailJobOptions,
 } from '@app/notifications';
 import { QueueModule } from '@app/queue';
+import { DiscardingMessageStatusWriter } from './discarding-message-status.writer';
 import { EmailProcessor } from './email.processor';
 import { EmailSecretsSweeper } from './email-secrets.sweeper';
+import { EmailWorkerHeartbeat } from './email-worker.heartbeat';
 
 /**
- * Cola `email` con su processor y el repaso de secretos, y `EmailSender` con el adaptador que indica la
- * configuración. En `production` sin clave o remitente, `register` lanza y el
+ * Cola `email` con su processor, el repaso de secretos y la señal de vida, y
+ * `EmailSender` con el adaptador que indica la configuración. En `production` sin clave o remitente, `register` lanza y el
  * Worker no arranca.
  */
 @Module({})
@@ -45,8 +48,14 @@ export class NotificationsModule {
       providers: [
         { provide: EmailSender, useValue: sender },
         { provide: EmailTemplateRenderer, useClass: CodeTemplateRenderer },
+        // Sin persistencia hasta ADR-009: no guarda el estado.
+        {
+          provide: MessageStatusWriter,
+          useClass: DiscardingMessageStatusWriter,
+        },
         EmailProcessor,
         EmailSecretsSweeper,
+        EmailWorkerHeartbeat,
       ],
       exports: [EmailSender],
     };

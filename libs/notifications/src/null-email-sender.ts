@@ -13,6 +13,7 @@ import { maskEmail } from './mask-email';
  * que el real y registra el intento sin asunto, cuerpo ni dirección completa.
  */
 export class NullEmailSender extends EmailSender {
+  readonly provider = 'null';
   private readonly logger = new Logger(NullEmailSender.name);
 
   // `async` para que un mensaje inválido rechace la promesa y no lance.

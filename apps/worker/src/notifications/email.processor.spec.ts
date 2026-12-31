@@ -10,6 +10,7 @@ import {
   EmailSendError,
   EmailSender,
   EmailTemplateRenderer,
+  MessageStatusWriter,
   NullEmailSender,
   ResendEmailSender,
   emailJobOptions,
@@ -21,9 +22,13 @@ import type {
   EmailSendErrorCode,
   EmailSendResult,
   EmailTemplateRequest,
+  MessageTransition,
+  NotificationMessageRecord,
   RenderedEmail,
 } from '@app/notifications';
+import { wrapJobData } from '@app/queue';
 import type { DeadLetterPayload } from '@app/queue';
+import { DiscardingMessageStatusWriter } from './discarding-message-status.writer';
 import { EmailProcessor } from './email.processor';
 import { removeSecrets } from './remove-secrets';
 
@@ -35,14 +40,21 @@ const welcome: EmailJobRequest = {
   idempotencyKey: randomUUID(),
   to: TO,
   template: 'welcome',
-  templateVersion: 2,
-  variables: { firstName: 'Ana' },
+  templateVersion: 1,
+  variables: {
+    firstName: 'Ana',
+    companyName: 'Empresa',
+    loginUrl: 'https://app.example.invalid/login',
+  },
 };
+const instant = (ms: number) => new Date(ms).toISOString();
 const otpEmail: EmailJobRequest = {
   ...welcome,
   idempotencyKey: randomUUID(),
   template: 'otp',
+  variables: { firstName: 'Ana' },
   secrets: { otp: OTP },
+  expiresAt: instant(Date.now() + TTL_MS),
 };
 /** Id del job (y clave del proveedor) en el tenant de `CONTEXT`. */
 const idOf = (request: EmailJobRequest) =>
@@ -105,8 +117,50 @@ function memoryQueue(name: string, defaults: DefaultJobOptions = {}) {
 }
 
 class FakeSender extends EmailSender {
+  readonly provider = 'fake';
   readonly send = jest.fn<Promise<EmailSendResult>, [EmailMessage]>(() =>
     Promise.resolve(SENT),
+  );
+}
+
+type StoredMessage = Pick<
+  NotificationMessageRecord,
+  'tenantId' | 'idempotencyKey' | 'status' | 'retryable' | 'attempts'
+> &
+  Partial<NotificationMessageRecord>;
+
+/** Registro en memoria: solo existe en este spec. */
+class InMemoryMessages extends MessageStatusWriter {
+  readonly rows: StoredMessage[] = [];
+  /** Escrituras que fallan antes de volver a funcionar. */
+  failures = 0;
+
+  seed(request: EmailJobRequest, tenantId = CONTEXT.tenantId): void {
+    this.rows.push({
+      tenantId,
+      idempotencyKey: request.idempotencyKey,
+      status: 'queued',
+      retryable: false,
+      attempts: 0,
+    });
+  }
+
+  readonly transition = jest.fn(
+    (tenantId: string, key: string, { from, changes }: MessageTransition) => {
+      if (this.failures > 0) {
+        this.failures -= 1;
+        return Promise.reject(new Error(`caído: ${TO} ${OTP}`));
+      }
+      const row = this.rows.find(
+        (r) =>
+          r.tenantId === tenantId &&
+          r.idempotencyKey === key &&
+          from.includes(r.status),
+      );
+      if (!row) return Promise.resolve(null);
+      Object.assign(row, changes);
+      return Promise.resolve(row as NotificationMessageRecord);
+    },
   );
 }
 
@@ -149,7 +203,8 @@ describe('EmailProcessor', () => {
       emailJobOptions({ attempts: 5, backoffMs: 5_000 }),
     );
     const dlq = memoryQueue(`${EMAIL_QUEUE}.dlq`);
-    const processor = new EmailProcessor(dlq.queue, sender, renderer);
+    const messages = new InMemoryMessages();
+    const processor = new EmailProcessor(dlq.queue, sender, renderer, messages);
     const producer = new EmailQueueProducer(email.queue, {
       ttlMs: TTL_MS,
     });
@@ -158,18 +213,31 @@ describe('EmailProcessor', () => {
         producer.enqueue(request),
       );
 
+    /** Un job que no pasó por la validación de `EmailQueueProducer`. */
+    const inject = (request: EmailJobRequest) =>
+      email.queue.add(
+        'send-email',
+        wrapJobData(
+          { expiresAt: instant(Date.now() + TTL_MS), ...request },
+          CONTEXT,
+        ),
+        { jobId: idOf(request) },
+      );
+
     /** Un intento, con lo que BullMQ guarda y los eventos que emite. */
     async function attempt(job: StoredJob): Promise<number | undefined> {
+      let result: EmailSendResult | undefined;
       const failure = await processor.process(job).then(
-        () => undefined,
+        (value) => void (result = value),
         (error: unknown) => error as Error,
       );
-      if (!failure) {
+      if (result) {
         job.attemptsMade += 1;
         job.state = 'completed';
-        await processor.onCompleted(job);
+        await processor.onCompleted(job, result);
         return undefined;
       }
+      if (!failure) throw new Error('sin resultado');
       job.failedReason = failure.message;
       job.stacktrace.push(failure.stack ?? '');
       const [retry, delay] = await shouldRetryJob.call(
@@ -208,7 +276,9 @@ describe('EmailProcessor', () => {
     return {
       email,
       dlq,
+      messages,
       processor,
+      inject,
       enqueue,
       attempt,
       run,
@@ -233,13 +303,13 @@ describe('EmailProcessor', () => {
 
       expect(renderer.render).toHaveBeenCalledWith({
         template: 'otp',
-        templateVersion: 2,
+        templateVersion: 1,
         variables: { firstName: 'Ana' },
         secrets: { otp: OTP },
       });
       expect(sender.send).toHaveBeenCalledWith({
         to: TO,
-        subject: 'otp v2',
+        subject: 'otp v1',
         html: `<p>Ana ${OTP}</p>`,
         text: `Ana ${OTP}`,
         idempotencyKey: idOf(otpEmail),
@@ -251,8 +321,9 @@ describe('EmailProcessor', () => {
 
     it('una versión de plantilla que no existe falla sin reintentos y sin enviar', async () => {
       const sender = new FakeSender();
-      const { deliver } = setup(sender, new CodeTemplateRenderer());
-      const { job } = await deliver(welcome);
+      const { inject, run } = setup(sender, new CodeTemplateRenderer());
+      await inject({ ...welcome, templateVersion: 2 });
+      const { job } = await run(idOf(welcome));
       expect(job.attemptsMade).toBe(1);
       expect(job.failedReason).toMatch(/^template_unavailable:/);
       expect(sender.send).not.toHaveBeenCalled();
@@ -422,7 +493,7 @@ describe('EmailProcessor', () => {
       const sender = new FakeSender();
       const renderer = new FakeRenderer();
       const { enqueue, run, deadLetters } = setup(sender, renderer);
-      await enqueue(otpEmail);
+      await enqueue({ ...otpEmail, expiresAt: instant(now + TTL_MS) });
       clock.mockReturnValue(now + elapsed);
       const { job, delays } = await run(idOf(otpEmail));
 
@@ -440,7 +511,7 @@ describe('EmailProcessor', () => {
       const now = Date.UTC(2026, 11, 31, 12, 0, 0);
       const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
       const { enqueue, run, email } = setup();
-      await enqueue(otpEmail);
+      await enqueue({ ...otpEmail, expiresAt: instant(now + TTL_MS) });
       clock.mockReturnValue(now + TTL_MS);
       await removeSecrets(email.jobs.get(idOf(otpEmail))!);
       const { job } = await run(idOf(otpEmail));
@@ -452,7 +523,7 @@ describe('EmailProcessor', () => {
       const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
       const sender = failing(new EmailSendError('timeout'));
       const { enqueue, attempt, email } = setup(sender);
-      await enqueue(otpEmail);
+      await enqueue({ ...otpEmail, expiresAt: instant(now + TTL_MS) });
       const job = email.jobs.get(idOf(otpEmail))!;
       await attempt(job);
       clock.mockReturnValue(now + TTL_MS);
@@ -466,7 +537,6 @@ describe('EmailProcessor', () => {
     const FIRST_NAME = 'Nombre-Privado';
     const real: EmailJobRequest = {
       ...otpEmail,
-      templateVersion: 1,
       variables: { firstName: FIRST_NAME },
     };
 
@@ -511,11 +581,12 @@ describe('EmailProcessor', () => {
 
     it('unas variables que la plantilla no acepta fallan sin enviar ni mostrarlas', async () => {
       const sender = new FakeSender();
-      const { deliver } = setup(sender, new CodeTemplateRenderer());
-      const { job } = await deliver({
+      const { inject, run } = setup(sender, new CodeTemplateRenderer());
+      await inject({
         ...real,
         variables: { firstName: `${FIRST_NAME}\nBcc: x` },
       });
+      const { job } = await run(idOf(real));
       expect(job.attemptsMade).toBe(1);
       expect(job.failedReason).toMatch(/^invalid_job:.*firstName/);
       expect(sender.send).not.toHaveBeenCalled();
@@ -661,7 +732,7 @@ describe('EmailProcessor', () => {
         });
         job.updateData = updateData;
         await (state === 'completed'
-          ? processor.onCompleted(job)
+          ? processor.onCompleted(job, SENT)
           : processor.onFailed(job, new EmailSendError('timeout')));
         expect(stored).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(stored.mock.calls)).not.toContain(OTP);
@@ -675,10 +746,194 @@ describe('EmailProcessor', () => {
       const job = email.jobs.get(idOf(otpEmail))!;
       job.updateData = () =>
         Promise.reject(new Error('redis://u:clave-sintetica@h caído'));
-      await expect(processor.onCompleted(job)).resolves.toBeUndefined();
+      await expect(processor.onCompleted(job, SENT)).resolves.toBeUndefined();
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('No se pudieron borrar los secretos');
       expect(lines[0]).not.toContain('clave-sintetica');
+    });
+  });
+
+  describe('estado del mensaje (BE-07-004)', () => {
+    it('sent con el proveedor, su id, los intentos y la fecha', async () => {
+      const { deliver, messages } = setup(
+        failing(new EmailSendError('timeout')),
+      );
+      messages.seed(welcome);
+      await deliver(welcome);
+      expect(messages.rows).toEqual([
+        {
+          tenantId: CONTEXT.tenantId,
+          idempotencyKey: welcome.idempotencyKey,
+          status: 'sent',
+          retryable: false,
+          failureReason: null,
+          attempts: 2,
+          provider: 'fake',
+          providerMessageId: 'email-1',
+          sentAt: expect.any(Date) as Date,
+        },
+      ]);
+    });
+
+    it('con un reintento pendiente sigue queued y cuenta el intento', async () => {
+      const { enqueue, attempt, email, messages } = setup(
+        failing(new EmailSendError('timeout')),
+      );
+      messages.seed(welcome);
+      await enqueue(welcome);
+      await attempt(email.jobs.get(idOf(welcome))!);
+      expect(messages.rows[0]).toMatchObject({ status: 'queued', attempts: 1 });
+    });
+
+    it.each<[string, () => EmailSender, EmailJobRequest, object]>([
+      [
+        'agotar los intentos: reintentable',
+        () =>
+          failing(
+            ...Array.from({ length: 5 }, () => new EmailSendError('network')),
+          ),
+        welcome,
+        { retryable: true, failureReason: 'network', attempts: 5 },
+      ],
+      [
+        'un error permanente: no reintentable',
+        () => failing(new EmailSendError('rejected')),
+        welcome,
+        { retryable: false, failureReason: 'rejected', attempts: 1 },
+      ],
+      [
+        'el adaptador nulo: provider_unavailable, no reintentable',
+        () => new NullEmailSender(),
+        welcome,
+        {
+          retryable: false,
+          failureReason: 'provider_unavailable',
+          attempts: 1,
+        },
+      ],
+      [
+        'un correo con secretos: no reintentable, porque ya se borraron',
+        () =>
+          failing(
+            ...Array.from({ length: 5 }, () => new EmailSendError('network')),
+          ),
+        otpEmail,
+        { retryable: false, failureReason: 'network', attempts: 5 },
+      ],
+    ])('failed tras %s', async (_name, sender, request, expected) => {
+      const { deliver, messages } = setup(sender());
+      messages.seed(request);
+      await deliver(request);
+      expect(messages.rows[0]).toMatchObject({ status: 'failed', ...expected });
+      expect(JSON.stringify(messages.transition.mock.calls)).not.toContain(OTP);
+      expect(JSON.stringify(messages.transition.mock.calls)).not.toContain(TO);
+    });
+
+    it('un job bloqueado que BullMQ da por fallido es reintentable', async () => {
+      const { enqueue, email, processor, messages } = setup();
+      messages.seed(welcome);
+      await enqueue(welcome);
+      const job = email.jobs.get(idOf(welcome))!;
+      job.finishedOn = Date.now();
+      await processor.onFailed(job, new Error('job stalled'));
+      expect(messages.rows[0]).toMatchObject({
+        status: 'failed',
+        retryable: true,
+        failureReason: 'unexpected',
+      });
+    });
+
+    it('un replay que se envía pasa el mensaje de failed a sent', async () => {
+      const { deliver, run, email, processor, messages } = setup(
+        failing(new EmailSendError('rejected')),
+      );
+      messages.seed(welcome);
+      await deliver(welcome);
+      await run(await processor.deadLetter.replay(idOf(welcome), email.queue));
+      expect(messages.rows[0]).toMatchObject({
+        status: 'sent',
+        failureReason: null,
+      });
+    });
+
+    it('solo cambia el mensaje de su tenant', async () => {
+      const { enqueue, run, messages } = setup();
+      messages.seed(welcome);
+      messages.seed(welcome, 'tenant-2');
+      await enqueue(welcome, 'tenant-2');
+      await run(`tenant-2/${welcome.idempotencyKey}`);
+      expect(messages.rows.map(({ status }) => status)).toEqual([
+        'queued',
+        'sent',
+      ]);
+    });
+
+    it('sin tenant no hay mensaje que actualizar', async () => {
+      const { processor, messages } = setup();
+      const job = {
+        data: wrapJobData(
+          { ...welcome, expiresAt: instant(Date.now() + TTL_MS) },
+          { ...CONTEXT, tenantId: null },
+        ),
+      };
+      await processor.onCompleted(job as StoredJob, SENT);
+      expect(messages.transition).not.toHaveBeenCalled();
+      expect(lines).toEqual([]);
+    });
+
+    it('reintenta la escritura y, si no puede, lo registra sin reenviar', async () => {
+      for (const [failures, status, logged] of [
+        [2, 'sent', 0],
+        [3, 'queued', 1],
+      ] as const) {
+        lines.length = 0;
+        const sender = new FakeSender();
+        const { deliver, messages } = setup(sender);
+        messages.seed(welcome);
+        messages.failures = failures;
+        const { job } = await deliver(welcome);
+        expect(job.state).toBe('completed');
+        expect(sender.send).toHaveBeenCalledTimes(1);
+        expect(messages.rows[0].status).toBe(status);
+        expect(lines).toHaveLength(logged);
+      }
+      expect(lines[0]).toContain('No se pudo guardar el estado');
+    });
+
+    it('un fallo al borrar los secretos no impide guardar el estado', async () => {
+      const { enqueue, email, processor, messages } = setup();
+      for (const settle of [
+        (job: Job) => processor.onCompleted(job, SENT),
+        (job: Job) => processor.onFailed(job, new EmailSendError('timeout')),
+      ]) {
+        const request = { ...otpEmail, idempotencyKey: randomUUID() };
+        messages.seed(request);
+        await enqueue(request);
+        const job = email.jobs.get(idOf(request))!;
+        job.finishedOn = Date.now();
+        job.updateData = () => Promise.reject(new Error('caído'));
+        await settle(job);
+      }
+      expect(messages.rows.map(({ status }) => status)).toEqual([
+        'sent',
+        'failed',
+      ]);
+    });
+
+    it('el adaptador de runtime no guarda nada ni cambia el envío', async () => {
+      const writer = new DiscardingMessageStatusWriter();
+      await expect(writer.transition()).resolves.toBeNull();
+      const { dlq, enqueue, email } = setup();
+      const processor = new EmailProcessor(
+        dlq.queue,
+        new FakeSender(),
+        new FakeRenderer(),
+        writer,
+      );
+      await enqueue(welcome);
+      const job = email.jobs.get(idOf(welcome))!;
+      await processor.onCompleted(job, await processor.process(job));
+      expect(lines).toEqual([]);
     });
   });
 

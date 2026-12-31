@@ -25,6 +25,9 @@ export interface EmailSendResult {
  * como `EmailSendError`.
  */
 export abstract class EmailSender {
+  /** Nombre con el que se registra el proveedor de un mensaje enviado. */
+  abstract readonly provider: string;
+
   abstract send(message: EmailMessage): Promise<EmailSendResult>;
 }
 

@@ -2,16 +2,19 @@ import { randomBytes } from 'node:crypto';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { TestingModule } from '@nestjs/testing';
 import type { Queue } from 'bullmq';
 import type { EmailConfig } from '@app/config';
 import {
   CodeTemplateRenderer,
   EmailSender,
   EmailTemplateRenderer,
+  MessageStatusWriter,
   NullEmailSender,
   ResendEmailSender,
 } from '@app/notifications';
 import { WorkerModule } from '../worker.module';
+import { DiscardingMessageStatusWriter } from './discarding-message-status.writer';
 import { EmailProcessor } from './email.processor';
 import { EmailSecretsSweeper } from './email-secrets.sweeper';
 
@@ -23,6 +26,11 @@ jest.mock('bullmq', () => {
     setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
     upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
     getJobCountByTypes = jest.fn().mockResolvedValue(0);
+    isRunning = () => true;
+    isPaused = () => false;
+    toKey = (type: string) => `mini-hr:email:${type}`;
+    redis = { set: jest.fn().mockResolvedValue('OK') };
+    getBackend = () => ({ client: Promise.resolve(this.redis) });
   }
   return {
     ...jest.requireActual<object>('bullmq'),
@@ -61,6 +69,12 @@ async function resolveSender(config: EmailConfig): Promise<EmailSender> {
 }
 
 describe('NotificationsModule en el Worker', () => {
+  /** Se cierra también si el test falla: sus temporizadores retienen a Jest. */
+  let started: TestingModule | undefined;
+  afterEach(async () => {
+    await started?.close();
+    started = undefined;
+  });
   beforeAll(() => {
     Logger.overrideLogger(false);
   });
@@ -114,13 +128,15 @@ describe('NotificationsModule en el Worker', () => {
         WorkerModule.register({ REDIS_URL, ...QUEUE_CONFIG, NODE_ENV: 'test' }),
       ],
     }).compile();
+    started = moduleRef;
     await moduleRef.init();
     const get = <T>(token: unknown) =>
       moduleRef.get<T>(token as string, { strict: false });
 
-    const { opts, getJobCountByTypes } = get<{
+    const { opts, getJobCountByTypes, redis } = get<{
       opts: Queue['opts'];
       getJobCountByTypes: jest.Mock;
+      redis: { set: jest.Mock };
     }>(getQueueToken('email'));
     expect(opts.defaultJobOptions).toEqual({
       attempts: 3,
@@ -131,6 +147,13 @@ describe('NotificationsModule en el Worker', () => {
     // El repaso de secretos usa esa cola y empieza al arrancar.
     expect(get(EmailSecretsSweeper)).toBeInstanceOf(EmailSecretsSweeper);
     expect(getJobCountByTypes).toHaveBeenCalled();
+    // La señal de vida, también.
+    await new Promise(setImmediate);
+    expect(redis.set).toHaveBeenCalledTimes(1);
+    // Sin persistencia: no se guarda el estado de los mensajes.
+    expect(get(MessageStatusWriter)).toBeInstanceOf(
+      DiscardingMessageStatusWriter,
+    );
     expect(get(EmailTemplateRenderer)).toBeInstanceOf(CodeTemplateRenderer);
     const processor = get<EmailProcessor>(EmailProcessor);
     expect(processor.worker.name).toBe('email');
@@ -141,7 +164,6 @@ describe('NotificationsModule en el Worker', () => {
       'error',
       'failed',
     ]);
-    await moduleRef.close();
   });
 
   it('production sin clave: el Worker no arranca', () => {

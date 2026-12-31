@@ -25,8 +25,8 @@ export interface EmailJobRequest {
   readonly secrets?: Values;
   /**
    * Instante UTC desde el que ya no se envía; como mucho, 24 h después de
-   * encolar. En un OTP o un token, cuando venza el código. Si falta, se usa el
-   * plazo de la cola (`EMAIL_QUEUE_TTL_MS`).
+   * encolar. Obligatorio con `secrets`: cuando venza el código. Si falta, se usa
+   * el plazo de la cola (`EMAIL_QUEUE_TTL_MS`).
    */
   readonly expiresAt?: string;
 }

@@ -6,25 +6,32 @@ import {
   EmailSendError,
   EmailSender,
   EmailTemplateRenderer,
+  MessageStatusWriter,
   emailMessageKey,
   isEmailJobExpired,
   parseEmailJob,
+  toAttempted,
+  toFailed,
+  toSent,
   withoutEmailSecrets,
 } from '@app/notifications';
 import type {
   EmailJobPayload,
   EmailSendErrorCode,
   EmailSendResult,
+  MessageTransition,
   RenderedEmail,
 } from '@app/notifications';
 import {
   DeadLetterProcessor,
   DeadLetterQueue,
   InjectDeadLetterQueue,
+  restoreJobContext,
   sanitizeError,
 } from '@app/queue';
 import type { FailedEventOutcome, JobContext } from '@app/queue';
 import { removeSecrets } from './remove-secrets';
+import { withRetries } from './with-retries';
 
 /** Fallo que BullMQ no reintenta. `message` empieza por `code`. */
 export class PermanentEmailError extends UnrecoverableError {
@@ -40,6 +47,9 @@ export class PermanentEmailError extends UnrecoverableError {
  * Envía los correos de la cola `email` (BE-07-002). BullMQ guarda en Redis el
  * mensaje y el stack de lo que se lance, así que todo error ajeno se sustituye
  * por uno de texto fijo: el original podría citar una variable de la plantilla.
+ *
+ * El estado del mensaje (BE-07-004) se escribe tras cada evento del Worker, no
+ * durante el envío: un fallo al guardarlo se registra y nunca reenvía el correo.
  */
 @Processor(EMAIL_QUEUE)
 export class EmailProcessor extends DeadLetterProcessor<
@@ -50,6 +60,7 @@ export class EmailProcessor extends DeadLetterProcessor<
     @InjectDeadLetterQueue(EMAIL_QUEUE) dlq: Queue,
     private readonly sender: EmailSender,
     private readonly renderer: EmailTemplateRenderer,
+    private readonly messages: MessageStatusWriter,
   ) {
     super(new DeadLetterQueue(dlq, { sanitizeData: withoutEmailSecrets }));
   }
@@ -114,7 +125,7 @@ export class EmailProcessor extends DeadLetterProcessor<
    * aquí no se pueden borrar, lo hace `EmailSecretsSweeper`.
    */
   @OnWorkerEvent('completed')
-  async onCompleted(job: Job): Promise<void> {
+  async onCompleted(job: Job, result: EmailSendResult): Promise<void> {
     try {
       await removeSecrets(job);
     } catch (error) {
@@ -125,14 +136,68 @@ export class EmailProcessor extends DeadLetterProcessor<
         ...sanitizeError(error),
       });
     }
+    await this.record(
+      job,
+      toSent({
+        provider: this.sender.provider,
+        providerMessageId: result.providerMessageId,
+        attempts: job.attemptsMade,
+        sentAt: new Date(job.finishedOn ?? Date.now()),
+      }),
+    );
   }
 
   protected override async afterFailed(
     outcome: FailedEventOutcome,
     job: Job,
+    error: unknown,
   ): Promise<void> {
-    // Con un reintento pendiente todavía hacen falta.
-    if (outcome !== 'not-final') await removeSecrets(job);
+    const attempts = job.attemptsMade;
+    // Con un reintento pendiente, los secretos todavía hacen falta.
+    if (outcome === 'not-final') {
+      await this.record(job, toAttempted(attempts));
+      return;
+    }
+    const { code, retryable } = outcomeOf(error);
+    try {
+      await removeSecrets(job);
+    } finally {
+      await this.record(job, (payload) =>
+        toFailed({
+          attempts,
+          failureReason: code,
+          // Sin sus secretos no se puede volver a enviar.
+          retryable: retryable && !payload.secrets && !payload.secretsRemoved,
+        }),
+      );
+    }
+  }
+
+  /** Escribe el estado del mensaje de este job. Nunca rechaza. */
+  private async record(
+    job: Job,
+    transition:
+      MessageTransition | ((payload: EmailJobPayload) => MessageTransition),
+  ): Promise<void> {
+    try {
+      const { context, payload } = restoreJobContext(job.data);
+      // Los mensajes son de un tenant: sin él no hay ninguno registrado.
+      if (context.tenantId === null) return;
+      const { tenantId } = context;
+      const email = parseEmailJob(payload);
+      const change =
+        typeof transition === 'function' ? transition(email) : transition;
+      await withRetries(() =>
+        this.messages.transition(tenantId, email.idempotencyKey, change),
+      );
+    } catch (error) {
+      this.logger.error({
+        msg: 'No se pudo guardar el estado de un mensaje',
+        queue: job.queueName,
+        jobId: job.id,
+        ...sanitizeError(error),
+      });
+    }
   }
 
   /** Sin este listener, BullMQ escribe los errores de Redis en `console`. */
@@ -144,6 +209,17 @@ export class EmailProcessor extends DeadLetterProcessor<
       ...sanitizeError(error),
     });
   }
+}
+
+/** Un error ajeno (p. ej. un job bloqueado) no dice si llegó a enviarse. */
+function outcomeOf(error: unknown): {
+  code: EmailSendErrorCode;
+  retryable: boolean;
+} {
+  if (error instanceof PermanentEmailError) {
+    return { code: error.code, retryable: false };
+  }
+  return asSendError(error, 'unexpected');
 }
 
 function asSendError(

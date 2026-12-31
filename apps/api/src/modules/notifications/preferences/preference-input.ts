@@ -1,11 +1,11 @@
+import { readBody, rejectUnknownFields, validationFailed } from '@app/common';
+import type { Fields, Issues } from '@app/common';
 import {
   NOTIFICATION_CHANNELS,
   NOTIFICATION_COMBINATIONS,
   NOTIFICATION_EVENT_TYPES,
 } from '@app/notifications';
 import type { NotificationPreferenceSetting } from '@app/notifications';
-import { readBody, validationFailed } from '../../rbac/request-input';
-import type { Fields, Issues } from '../../rbac/request-input';
 
 /** Sin repetidos no caben más: una lista mayor es siempre inválida. */
 export const MAX_PREFERENCE_ITEMS = NOTIFICATION_COMBINATIONS.length;
@@ -69,9 +69,11 @@ function readItem(
     issues.push({ field: 'items', issue, index, property });
     return undefined;
   };
-  for (const property of Object.keys(item)) {
-    if (!ITEM_PROPERTIES.includes(property)) reject(property, 'unknown_field');
-  }
+  rejectUnknownFields(item, ITEM_PROPERTIES, issues, (property) => ({
+    field: 'items',
+    index,
+    property,
+  }));
   const { eventType, channel, allowed } = item as Fields;
   const oneOf = <T extends string>(
     property: string,

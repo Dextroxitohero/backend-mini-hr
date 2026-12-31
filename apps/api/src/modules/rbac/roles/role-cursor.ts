@@ -1,7 +1,6 @@
 import { isId } from '@app/authz';
-import { formatInstant, parseInstant } from '@app/common';
+import { formatInstant, hasControlCharacter, parseInstant } from '@app/common';
 import { roleNameKey } from '../domain/role-name';
-import { hasControlCharacter } from '../request-input';
 import type {
   RoleListQuery,
   RolePosition,

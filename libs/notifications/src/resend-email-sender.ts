@@ -24,6 +24,7 @@ export interface ResendEmailSenderOptions {
 
 /** Adaptador de Resend por su API HTTP (`POST /emails`), sin SDK. */
 export class ResendEmailSender extends EmailSender {
+  readonly provider = 'resend';
   // `#`: ni `JSON.stringify` ni `util.inspect` muestran la clave.
   readonly #apiKey: string;
   private readonly from: string;

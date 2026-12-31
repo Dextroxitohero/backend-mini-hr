@@ -1,10 +1,89 @@
 # `@app/notifications`
 
-Envío de correo por un puerto desacoplado del proveedor (BE-07-001), cola `email` con reintentos (BE-07-002) y plantillas en código (BE-07-003).
+Envío de correo por un puerto desacoplado del proveedor (BE-07-001), cola `email` con reintentos (BE-07-002), plantillas en código (BE-07-003) y registro de mensajes con reintento manual (BE-07-004).
 
-## Encolar un correo
+## Enviar un correo
 
-Los correos salen siempre por la cola, nunca dentro de una petición HTTP:
+Los demás módulos usan solo `NotificationSender`, que exporta `NotificationsModule` de la API. Todavía no lo llama nadie.
+
+```ts
+const outcome = await sender.send({
+  tenantId, // Del contexto del servidor
+  companyId, // Opcional: empresa a la que pertenece el mensaje
+  userId, // null si el destinatario aún no tiene cuenta
+  to,
+  eventType: 'otp',
+  variables: { firstName },
+  secrets: { otp },
+  expiresAt: otpExpiresAt, // Obligatorio con secrets
+});
+```
+
+| Paso                                                                | Si no se cumple                                                                              |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 1. Valida los datos, los valores de la plantilla y la fecha límite  | `EmailSendError`; no se guarda nada                                                          |
+| 2. Consulta `isDeliveryAllowed`; un tipo crítico pasa siempre       | `{ status: 'suppressed' }`; si no se puede leer, el error se propaga                         |
+| 3. Registra el mensaje `queued`, con un UUID que genera el servidor | El error se propaga y no se encola                                                           |
+| 4. Encola                                                           | El mensaje pasa a `failed` (`enqueue_failed`, no reintentable) y lanza `SERVICE_UNAVAILABLE` |
+
+Con `userId: null` no hay preferencias que consultar: solo es para quien aún no tiene cuenta. El módulo que envía no puede indicar el id ni la clave idempotente.
+
+## Registro de mensajes (BE-07-004)
+
+`MessageRepository` guarda solo metadatos: canal, evento, plantilla y versión, destino **enmascarado**, estado, intentos, proveedor, id externo y fechas. El tipo no tiene campo para el cuerpo, las variables, los secretos ni la dirección completa. La dirección completa sigue en el job de Redis, de donde la toma un reintento.
+
+```
+queued → sent → delivered
+queued → failed → queued   (reintento manual, si retryable)
+         failed → sent     (replay desde la DLQ)
+```
+
+`transition` es una única escritura condicional por `(tenantId, idempotencyKey)` y estado de origen. Un aviso repetido, o de un envío que un reintento ya sustituyó, no cambia nada. `delivered` lo usará el webhook (BE-07-005).
+
+### Estado desde el Worker
+
+`EmailProcessor` escribe el estado con `MessageStatusWriter` después de cada evento, con tres intentos (esperas de 250 ms y 1 s):
+
+| Evento                     | Estado                                                             |
+| -------------------------- | ------------------------------------------------------------------ |
+| Enviado                    | `sent`, con `provider`, `providerMessageId`, `sentAt` y `attempts` |
+| Falló y queda otro intento | Sigue `queued`; actualiza `attempts`                               |
+| Fallo definitivo           | `failed`, con el `code` del error y `attempts`                     |
+| Adaptador nulo             | `failed`, `retryable: false`, `provider_unavailable`               |
+
+`retryable` es el del error, salvo si el correo llevaba secretos: ya se borraron, así que siempre es `false`.
+
+- **En runtime no se guarda nada:** `DiscardingMessageStatusWriter` descarta el estado hasta que haya persistencia (ADR-009). El envío no cambia, y el resultado queda en los logs, en el job y en la DLQ.
+- **Si no se puede guardar,** se registra un `error` y el correo no se reenvía: el mensaje queda `queued` aunque se haya enviado. Lo mismo ocurre si el Worker cae entre el envío y la escritura. No hay conciliación.
+
+### Reintento
+
+`NotificationSender.retry` vuelve a encolar un mensaje `failed` y `retryable` con **otra** clave idempotente y el plazo por defecto. El id del mensaje no cambia y `attempts` vuelve a 0. Responde `CONFLICT` si:
+
+- su estado no lo permite, u otro reintento se adelantó;
+- el job ya no está en la cola (los fallidos se conservan 14 días);
+- llevaba secretos: hay que pedir otro código o enlace;
+- sus datos ya no valen para la plantilla, o el usuario desactivó ese tipo después.
+
+Si falla la cola, el mensaje vuelve a su estado anterior y la respuesta es `SERVICE_UNAVAILABLE`. Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
+
+## Alerta de Worker caído
+
+Sin ningún Worker en marcha no sale ningún correo y los secretos no se borran de Redis. Como un proceso caído no puede avisar, la señal es la **ausencia** de una clave:
+
+```
+EXISTS mini-hr:email:worker-heartbeat
+```
+
+`EmailWorkerHeartbeat` la escribe al arrancar y cada 30 s, y caduca a los 90 s. Su valor es el instante UTC del último latido. Solo se escribe si el Worker está consumiendo la cola, y es común a todas las réplicas.
+
+**Cómo alertar:** el monitor consulta la clave cada minuto y avisa si falta en dos consultas seguidas. Un Worker caído se detecta así en unos 3,5 min como máximo. Para saber si hay correos esperando: `LLEN mini-hr:email:wait`. El monitor no está en este repositorio: hay que configurarlo al desplegar.
+
+La señal no detecta que caiga solo una de varias réplicas ni que el proveedor falle; para esto último están los `error` del Worker y la DLQ.
+
+## Cola
+
+`NotificationSender` encola con `EmailQueueProducer`:
 
 ```ts
 await new EmailQueueProducer(queue, {
@@ -27,20 +106,20 @@ await new EmailQueueProducer(queue, {
 | Campo                                      | Por qué viaja                                                                                                                                                                 |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `idempotencyKey`                           | UUID del mensaje. Con el tenant forma el `jobId` y la clave que recibe Resend. Va también en los datos porque un `replay` cambia el `jobId`, y el proveedor debe ver la misma |
-| `to`                                       | Aún no hay tabla de mensajes de la que leerlo (BE-07-004). No aparece en logs ni errores; sí se conserva en la DLQ, para el `replay`                                          |
+| `to`                                       | El registro solo guarda el destino enmascarado. No aparece en logs ni errores; sí se conserva en la DLQ, para el `replay`                                                     |
 | `template`, `templateVersion`, `variables` | Referencia y datos mínimos para generar el correo. La versión fija el contenido entre reintentos                                                                              |
 | `secrets`                                  | OTP, tokens y enlaces que los lleven. Solo si la plantilla los necesita                                                                                                       |
 | `expiresAt`                                | Fecha límite del envío (ver «Caducidad»)                                                                                                                                      |
 | `requestId`, `tenantId`                    | Los añade `JobProducer` en el sobre                                                                                                                                           |
 
-El asunto y el cuerpo no viajan: se rechaza cualquier otro campo. También se rechazan en `variables` un nombre propio de un secreto (`otp`, `token`, `code`…), una URL con credenciales y los nombres que alguna plantilla declara como secretos (`invitationUrl`, `resetUrl`). Un secreto con otro nombre no se detecta al encolar: la plantilla lo rechaza y el correo no sale, pero el valor ya está en el job y llega a la DLQ.
+El asunto y el cuerpo no viajan: se rechaza cualquier otro campo. También se rechazan en `variables` un nombre propio de un secreto (`otp`, `token`, `code`…), una URL con credenciales y los nombres que alguna plantilla declara como secretos (`invitationUrl`, `resetUrl`). Además, `enqueue` valida los valores contra la plantilla: uno que no declara, o un `loginUrl` con parámetros, no llega a Redis ni a la DLQ.
 
 ### Caducidad
 
 Todo job lleva `expiresAt`. Si ya pasó cuando toca enviarlo, en el primer intento o en un reintento, el job falla sin enviar y sin más reintentos, con el código `expired`.
 
-- **OTP y tokens:** quien encola debe indicar en `expiresAt` el momento en que vence el código. Su duración aún no está definida en las specs.
-- **Sin `expiresAt`:** se usa `EMAIL_QUEUE_TTL_MS`, 15 min por defecto (de 1 min a 24 h). También se aplica a un OTP encolado sin fecha.
+- **OTP y tokens:** con `secrets`, `expiresAt` es obligatorio: el momento en que vence el código. Sin él, `enqueue` rechaza con `invalid_job`. Su duración aún no está definida en las specs.
+- **Sin `expiresAt`:** se usa `EMAIL_QUEUE_TTL_MS`, 15 min por defecto (de 1 min a 24 h).
 - **Máximo:** 24 h desde que se encola. Es lo que Resend recuerda la clave, así que un reintento no puede duplicar el correo por llegar tarde. `enqueue` rechaza una fecha posterior o ya pasada.
 
 Un `replay` conserva la fecha original: pasado el plazo falla con `expired` y hay que encolar otro correo con una clave nueva.
@@ -93,9 +172,9 @@ Con el adaptador nulo (`simulated: true`) el job falla sin reintentos con `provi
 | `password-recovery` | 1       | `firstName`                            | `resetUrl`      |
 
 - **Valores:** todos son obligatorios y no se admite ninguno más. Si falta, sobra o no es válido, el job falla sin reintentos con `invalid_job`; el error nombra el campo declarado, nunca un valor.
-- **Nombres:** de 1 a 120 caracteres, sin caracteres de control, saltos de línea ni cambios de dirección. Por eso el asunto siempre es una sola línea.
+- **Nombres:** de 1 a 120 caracteres, sin caracteres de control, saltos de línea ni cambios de dirección. Por eso el asunto siempre es una sola línea. Tampoco admiten una URL ni un dominio, que el cliente de correo podría convertir en enlace. Por eso se rechazan también una empresa llamada «Tienda.com» y una abreviatura sin espacio («Ma.Fernanda»; «Ma. Fernanda» sí vale).
 - **`otp`:** de 4 a 16 letras o dígitos ASCII. Su formato aún no está definido en las specs.
-- **Enlaces:** `https`, hasta 1000 caracteres ASCII, sin credenciales, comillas, ángulos, espacios ni barras invertidas. `loginUrl` no es secreto, así que tampoco admite query ni fragmento, donde iría un token.
+- **Enlaces:** `https`, hasta 1000 caracteres ASCII, sin credenciales, comillas, ángulos, espacios ni barras invertidas. `loginUrl` no es secreto, así que tampoco admite `?`, `#`, `;` ni `=`, donde iría un token. Uno en la propia ruta no se detecta: `loginUrl` debe salir de la configuración del servidor, no de quien envía.
 - **Escape:** todo valor se escapa en el HTML. En el texto va tal cual.
 - **Sin recursos externos:** el único enlace es el que llega como valor.
 - **No se guarda ni se registra** el correo generado: solo pasa a `EmailSender`.
@@ -155,7 +234,7 @@ El mensaje del error es `code: texto fijo`, más el estado HTTP, la cuota, el ca
 
 `NOTIFICATION_EVENTS` es el catálogo de tipos de evento y la única fuente de cuáles son críticos (`otp` y `password-recovery`). Las rutas están en `apps/api/src/modules/notifications`.
 
-Antes de encolar un mensaje a un usuario:
+`NotificationSender` lo consulta antes de encolar y antes de reintentar:
 
 ```ts
 const policy = new NotificationDeliveryPolicy(preferences); // NotificationPreferenceRepository
@@ -168,7 +247,7 @@ if (await policy.isDeliveryAllowed(tenantId, userId, 'welcome', 'email')) {
 - En los demás, sin registro se permite. Si la lectura falla, el error se propaga: quien encola no debe enviar.
 - `tenantId` y `userId` salen del contexto del servidor, nunca de la petición.
 
-Todavía no la llama nadie: la usará BE-07-004. El adaptador de `NotificationPreferenceRepository` debe filtrar por tenant y usuario, y `save` debe guardar todas las combinaciones indicadas o ninguna.
+El adaptador de `NotificationPreferenceRepository` debe filtrar por tenant y usuario, y `save` debe guardar todas las combinaciones indicadas o ninguna.
 
 ## Mutaciones
 
@@ -201,3 +280,17 @@ Cada cambio hace fallar al menos un test:
 | Secreto en `variables` | Processor que junta `secrets` con `variables`; `parseEmailJob` sin los nombres de las plantillas; `resetUrl` declarado como variable                                                                                                                                                                                                                                                |
 | Correo no guardado     | Registrar el correo o las variables en el render o en el processor; devolver el correo como resultado del job                                                                                                                                                                                                                                                                       |
 | LOW de BE-07-002-FIX   | Total del repaso leído una sola vez (L-1); `{ invalid: true }` siempre nuevo, o aceptado con otros campos (L-2); `MAX_EMAIL_TTL_MS` de 48 h y margen de reloj a 0 o a 10 min (L-3)                                                                                                                                                                                                  |
+
+### BE-07-004
+
+Son 64 con las de la API (`apps/api/src/modules/notifications/README.md`):
+
+| Grupo                  | Mutaciones comprobadas                                                                                                                                                                                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Envío                  | Tomar la clave de quien llama; no consultar las preferencias; validar después de registrar; encolar antes de registrar; guardar el destino completo o las variables; usar el tenant del contexto; no comprobar el del sobre; fallo de cola reintentable, sin marcar o con el error original |
+| Validación al encolar  | `expiresAt` opcional con secretos; sin validar contra la plantilla; `find` sin el tenant; `loginUrl` con `;t=`                                                                                                                                                                              |
+| Nombres                | Sin rechazar direcciones; rechazar solo `://`; sin NFKC; sin quitar los caracteres invisibles; rechazar cualquier punto entre letras                                                                                                                                                        |
+| Estado desde el Worker | No guardar `sent`; no contar los intentos; `failed` siempre o nunca reintentable, o también con secretos; el adaptador nulo como enviado; sin reintentar la escritura; no guardar `failed` si falla el borrado de secretos                                                                  |
+| Transiciones           | `sent` desde cualquier estado o solo desde `queued`; `failed` desde `sent`; `delivered` desde `queued`                                                                                                                                                                                      |
+| Reintento              | Conservar la clave en el registro o en el job; no exigir `failed` o `retryable`; aceptar un job sin sus secretos; ignorar que otro se adelantó; no volver al estado anterior si falla la cola; no consultar las preferencias                                                                |
+| Señal de vida          | Módulo sin ella; clave sin caducidad; latir sin consumir la cola; latir solo al arrancar; acumular escrituras                                                                                                                                                                               |

@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { PipeTransform } from '@nestjs/common';
-import { AppException } from '@app/common';
-import { hasControlCharacter } from './request-input';
+import { AppException, hasControlCharacter } from '@app/common';
 
 /**
  * Id de recurso en la ruta. Con caracteres de control no puede existir: responde

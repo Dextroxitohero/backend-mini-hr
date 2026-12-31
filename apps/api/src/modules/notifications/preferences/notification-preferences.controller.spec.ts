@@ -16,6 +16,7 @@ import { configureHttpApp } from '../../../http-app';
 import { buildOpenApiDocument } from '../../../openapi';
 import { RbacModule } from '../../rbac';
 import { NotificationsModule } from '../notifications.module';
+import { NOTIFICATIONS_PERMISSIONS } from '../notifications.permissions';
 
 const silentLogger: LoggerService = {
   log: () => undefined,
@@ -118,7 +119,10 @@ const allExcept = (...disabled: string[]) => ({
 /** Con `persistence: false`, los puertos de preferencias son los de runtime. */
 async function start({ persistence }: { persistence: boolean }) {
   const builder = Test.createTestingModule({
-    imports: [RbacModule.forRoot(), NotificationsModule],
+    imports: [
+      RbacModule.forRoot({ permissions: [NOTIFICATIONS_PERMISSIONS] }),
+      NotificationsModule,
+    ],
   })
     .overrideProvider(AuthorizationIdentityProvider)
     .useValue({ getIdentity: () => Promise.resolve(identity) })
@@ -410,6 +414,20 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
         'campo desconocido en un elemento',
         { items: [{ ...setting('welcome'), critical: false }] },
         [ofItem('unknown_field', 'critical')],
+      ],
+      [
+        'campos desconocidos: 20 detallados entre todos los elementos',
+        {
+          items: ['welcome', 'invitation'].map((eventType) => ({
+            ...setting(eventType),
+            ...Object.fromEntries(
+              Array.from({ length: 15 }, (_, i) => [`x${i}`, 1]),
+            ),
+          })),
+        },
+        Array.from({ length: 20 }, (_, i) =>
+          ofItem('unknown_field', `x${i % 15}`, i < 15 ? 0 : 1),
+        ),
       ],
       [
         'combinación repetida, aunque coincida',
