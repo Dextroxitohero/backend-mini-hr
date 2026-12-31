@@ -11,7 +11,10 @@ export interface DeadLetterPayload {
   readonly originalQueue: string;
   readonly originalJobId: string;
   readonly name: string;
-  /** Datos originales intactos (sobre incluido), para `replay`. */
+  /**
+   * Datos originales (sobre incluido), para `replay`. Intactos salvo que la
+   * cola defina `DeadLetterQueueOptions.sanitizeData`.
+   */
   readonly data: unknown;
   /** Correlación del job (contracts/API.md §4), explícita para operación. */
   readonly requestId: string;
@@ -130,6 +133,14 @@ export interface MoveToDeadLetterOptions {
    * ya es definitivo aunque falte `finishedOn`.
    */
   readonly knownFailed?: boolean;
+}
+
+export interface DeadLetterQueueOptions {
+  /**
+   * Quita de los datos del job (sobre incluido) lo que no debe guardarse en la
+   * DLQ. Se aplica en todas las vías: evento `failed` y conciliación.
+   */
+  readonly sanitizeData?: (data: unknown) => unknown;
 }
 
 type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
@@ -261,7 +272,10 @@ export class DeadLetterQueue {
   /** Movimientos en curso por id de DLQ: notificaciones concurrentes comparten uno. */
   private readonly inFlight = new Map<string, Promise<DeadLetterOutcome>>();
 
-  constructor(private readonly dlq: DlqQueue) {}
+  constructor(
+    private readonly dlq: DlqQueue,
+    private readonly options: DeadLetterQueueOptions = {},
+  ) {}
 
   get name(): string {
     return this.dlq.name;
@@ -296,7 +310,11 @@ export class DeadLetterQueue {
 
     const operation = (async (): Promise<DeadLetterOutcome> => {
       if (await this.dlq.getJob(dlId)) return 'duplicate';
-      const payload = buildDeadLetter(job, error, options.now, options.context);
+      const built = buildDeadLetter(job, error, options.now, options.context);
+      const { sanitizeData } = this.options;
+      const payload = sanitizeData
+        ? { ...built, data: sanitizeData(built.data) }
+        : built;
       await this.dlq.add(payload.name, payload, {
         ...DEAD_LETTER_JOB_OPTIONS,
         jobId: dlId,

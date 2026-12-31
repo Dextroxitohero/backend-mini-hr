@@ -1,5 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { DynamicModule, Module } from '@nestjs/common';
+import type { DefaultJobOptions } from 'bullmq';
 import {
   deadLetterQueueName,
   assertQueueName,
@@ -12,6 +13,12 @@ export interface QueueModuleOptions {
   readonly redisUrl: string;
   /** Prefijo de claves en Redis. Default: `mini-hr`. */
   readonly prefix?: string;
+}
+
+/** Cola con política propia: lo que no indique `jobOptions` usa la general. */
+export interface QueueRegistration {
+  readonly name: string;
+  readonly jobOptions?: DefaultJobOptions;
 }
 
 /**
@@ -36,11 +43,25 @@ export class QueueModule {
     };
   }
 
-  static registerQueue(...names: string[]): DynamicModule {
-    const queues = names.flatMap((name) => [
-      { name: assertQueueName(name) },
-      { name: deadLetterQueueName(name) },
-    ]);
+  static registerQueue(
+    ...registrations: (string | QueueRegistration)[]
+  ): DynamicModule {
+    const queues = registrations.flatMap((registration) => {
+      const { name, jobOptions } =
+        typeof registration === 'string'
+          ? { name: registration, jobOptions: undefined }
+          : registration;
+      return [
+        {
+          name: assertQueueName(name),
+          // `@nestjs/bullmq` sustituye las opciones de `forRoot`, no las combina.
+          ...(jobOptions
+            ? { defaultJobOptions: { ...DEFAULT_JOB_OPTIONS, ...jobOptions } }
+            : {}),
+        },
+        { name: deadLetterQueueName(name) },
+      ];
+    });
     const bull = BullModule.registerQueue(...queues);
     return {
       module: QueueModule,

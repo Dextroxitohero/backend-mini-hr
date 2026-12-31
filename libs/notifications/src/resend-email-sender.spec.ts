@@ -68,6 +68,7 @@ describe('ResendEmailSender', () => {
 
       await expect(sender.send(message)).resolves.toEqual({
         providerMessageId: 'email-123',
+        simulated: false,
       });
 
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -114,7 +115,9 @@ describe('ResendEmailSender', () => {
       [409, 'concurrent_idempotent_requests', 'in_progress', 'retryable'],
       [422, 'missing_required_field', 'rejected', 'permanent'],
       [429, 'rate_limit_exceeded', 'rate_limited', 'retryable'],
-      [429, 'daily_quota_exceeded', 'rate_limited', 'retryable'],
+      [429, 'otro', 'rate_limited', 'retryable'],
+      [429, 'daily_quota_exceeded', 'quota_exceeded', 'permanent'],
+      [429, 'monthly_quota_exceeded', 'quota_exceeded', 'permanent'],
       [500, 'application_error', 'provider_unavailable', 'retryable'],
       [503, 'service_unavailable', 'provider_unavailable', 'retryable'],
     ])('HTTP %i %s → %s (%s)', async (status, name, code, kind) => {
@@ -131,6 +134,16 @@ describe('ResendEmailSender', () => {
     });
 
     it.each([
+      ['daily_quota_exceeded', 'daily'],
+      ['monthly_quota_exceeded', 'monthly'],
+      ['rate_limit_exceeded', undefined],
+    ])('429 %s expone la cuota %s', async (name, quota) => {
+      const error = await failure(() => Promise.resolve(json(429, { name })));
+      expect(error.quota).toBe(quota);
+    });
+
+    it.each([
+      [429, 'rate_limited'],
       [502, 'provider_unavailable'],
       [422, 'rejected'],
       [409, 'rejected'],
@@ -234,6 +247,7 @@ describe('ResendEmailSender', () => {
       ['invalid_recipient', { to: '' }],
       ['invalid_recipient', { to: 'sin-arroba' }],
       ['invalid_recipient', { to: 'a@example.invalid, b@example.invalid' }],
+      ['invalid_recipient', { to: 'a,b@example.invalid' }],
       ['invalid_recipient', { to: 'A <a@example.invalid>' }],
       ['invalid_recipient', { to: 'a@example.invalid\nBcc:b' }],
       ['invalid_message', { subject: '  ' }],
@@ -293,6 +307,14 @@ describe('ResendEmailSender', () => {
       const error = await failure(jest.fn(), {
         to: 'persona.privada example.invalid',
       });
+      expectNoPrivateData(error);
+    });
+
+    it('un asunto inválido no aparece en el error', async () => {
+      const error = await failure(jest.fn(), {
+        subject: 'Asunto confidencial\nBcc: persona.privada@example.invalid',
+      });
+      expect(error.code).toBe('invalid_message');
       expectNoPrivateData(error);
     });
 

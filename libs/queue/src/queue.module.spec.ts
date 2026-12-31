@@ -1,5 +1,6 @@
-import { getQueueToken } from '@nestjs/bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { DynamicModule, Provider } from '@nestjs/common';
+import { DEFAULT_JOB_OPTIONS } from './job-policy';
 import { QueueModule } from './queue.module';
 
 function providedTokens(module: DynamicModule): unknown[] {
@@ -19,6 +20,22 @@ describe('QueueModule', () => {
         getQueueToken('email.dlq'),
       ]),
     );
+  });
+
+  it('jobOptions se combina con la política general y no afecta a la DLQ', () => {
+    const register = jest.spyOn(BullModule, 'registerQueue');
+    try {
+      QueueModule.registerQueue({ name: 'email', jobOptions: { attempts: 3 } });
+      expect(register).toHaveBeenCalledWith(
+        {
+          name: 'email',
+          defaultJobOptions: { ...DEFAULT_JOB_OPTIONS, attempts: 3 },
+        },
+        { name: 'email.dlq' },
+      );
+    } finally {
+      register.mockRestore();
+    }
   });
 
   it('rechaza nombres de cola inválidos', () => {

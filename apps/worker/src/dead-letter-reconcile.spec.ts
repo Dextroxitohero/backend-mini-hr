@@ -43,9 +43,9 @@ jest.mock('bullmq', () => {
   };
 });
 
-@Processor('email')
-class EmailProcessor extends DeadLetterProcessor {
-  constructor(@InjectDeadLetterQueue('email') dlq: Queue) {
+@Processor('reports')
+class ReportsProcessor extends DeadLetterProcessor {
+  constructor(@InjectDeadLetterQueue('reports') dlq: Queue) {
     super(dlq);
   }
   protected handle(): Promise<void> {
@@ -54,15 +54,17 @@ class EmailProcessor extends DeadLetterProcessor {
 }
 
 @Module({
-  imports: [QueueModule.registerQueue('email')],
-  providers: [EmailProcessor],
+  imports: [QueueModule.registerQueue('reports')],
+  providers: [ReportsProcessor],
 })
-class EmailModule {}
+class ReportsModule {}
 
 describe('WorkerModule: conciliación periódica de la DLQ', () => {
   const root = WorkerModule.register({
     NODE_ENV: 'test',
     REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
+    EMAIL_QUEUE_ATTEMPTS: 5,
+    EMAIL_QUEUE_BACKOFF_MS: 5_000,
   });
 
   beforeAll(() => {
@@ -86,24 +88,33 @@ describe('WorkerModule: conciliación periódica de la DLQ', () => {
   }
 
   it('planifica la cola de un processor de otro módulo sin registrarla a mano', async () => {
-    const moduleRef = await boot([root, EmailModule]);
-    expect(moduleRef.get(DeadLetterReconcileScheduler).queueNames).toEqual([
-      'email',
-    ]);
-    expect(mockUpsert).toHaveBeenCalledTimes(1);
+    const moduleRef = await boot([root, ReportsModule]);
+    expect(
+      moduleRef.get(DeadLetterReconcileScheduler).queueNames.sort(),
+    ).toEqual(['email', 'reports']);
+    expect(mockUpsert).toHaveBeenCalledTimes(2);
     expect(mockUpsert).toHaveBeenCalledWith(
-      'email',
+      'reports',
       { every: 300_000 },
       expect.anything(),
     );
-    expect(mockWorkerNames).toEqual(['email', DEAD_LETTER_RECONCILE_QUEUE]);
+    expect(mockWorkerNames.sort()).toEqual([
+      DEAD_LETTER_RECONCILE_QUEUE,
+      'email',
+      'reports',
+    ]);
     await moduleRef.close();
   });
 
-  it('sin colas de producto no planifica ni abre Workers (caso negativo)', async () => {
+  it('sin ese módulo solo planifica la cola del correo (caso negativo)', async () => {
     const moduleRef = await boot([root]);
-    expect(mockUpsert).not.toHaveBeenCalled();
-    expect(mockWorkerNames).toEqual([]);
+    expect(mockUpsert.mock.calls.map(([id]) => id as string)).toEqual([
+      'email',
+    ]);
+    expect(mockWorkerNames.sort()).toEqual([
+      DEAD_LETTER_RECONCILE_QUEUE,
+      'email',
+    ]);
     await moduleRef.close();
   });
 });

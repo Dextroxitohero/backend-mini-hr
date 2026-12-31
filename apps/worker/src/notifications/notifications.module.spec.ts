@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { getQueueToken } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { Queue } from 'bullmq';
 import type { EmailConfig } from '@app/config';
 import {
   EmailSender,
@@ -8,14 +10,46 @@ import {
   ResendEmailSender,
 } from '@app/notifications';
 import { WorkerModule } from '../worker.module';
+import { EmailProcessor } from './email.processor';
+
+// Sin Redis: Queue y Worker de BullMQ sustituidos por dobles.
+jest.mock('bullmq', () => {
+  class Base {
+    on = jest.fn();
+    close = jest.fn().mockResolvedValue(undefined);
+    setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
+    upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
+  }
+  return {
+    ...jest.requireActual<object>('bullmq'),
+    Queue: class extends Base {
+      constructor(
+        readonly name: string,
+        readonly opts: unknown,
+      ) {
+        super();
+      }
+    },
+    Worker: class extends Base {
+      constructor(readonly name: string) {
+        super();
+      }
+    },
+  };
+});
 
 const REDIS_URL = 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0';
 const RESEND_API_KEY = `re_${randomBytes(16).toString('hex')}`;
 const EMAIL_FROM = 'Mini HR <no-reply@example.invalid>';
 
+const QUEUE_CONFIG = {
+  EMAIL_QUEUE_ATTEMPTS: 3,
+  EMAIL_QUEUE_BACKOFF_MS: 7_000,
+};
+
 async function resolveSender(config: EmailConfig): Promise<EmailSender> {
   const moduleRef = await Test.createTestingModule({
-    imports: [WorkerModule.register({ REDIS_URL, ...config })],
+    imports: [WorkerModule.register({ REDIS_URL, ...QUEUE_CONFIG, ...config })],
   }).compile();
   const sender = moduleRef.get(EmailSender, { strict: false });
   await moduleRef.close();
@@ -70,9 +104,43 @@ describe('NotificationsModule en el Worker', () => {
     }
   });
 
+  it('registra la cola email con la política configurada, su DLQ y el processor', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        WorkerModule.register({ REDIS_URL, ...QUEUE_CONFIG, NODE_ENV: 'test' }),
+      ],
+    }).compile();
+    await moduleRef.init();
+    const get = <T>(token: unknown) =>
+      moduleRef.get<T>(token as string, { strict: false });
+
+    const { opts } = get<Queue>(getQueueToken('email'));
+    expect(opts.defaultJobOptions).toEqual({
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 7_000 },
+      removeOnComplete: { age: 86_400 },
+      removeOnFail: { age: 14 * 86_400 },
+    });
+    const processor = get<EmailProcessor>(EmailProcessor);
+    expect(processor.worker.name).toBe('email');
+    expect(processor.deadLetter.name).toBe('email.dlq');
+    const { calls } = (processor.worker.on as jest.Mock).mock;
+    expect(calls.map(([event]) => event as string).sort()).toEqual([
+      'completed',
+      'error',
+      'failed',
+    ]);
+    await moduleRef.close();
+  });
+
   it('production sin clave: el Worker no arranca', () => {
     expect(() =>
-      WorkerModule.register({ REDIS_URL, NODE_ENV: 'production', EMAIL_FROM }),
+      WorkerModule.register({
+        REDIS_URL,
+        ...QUEUE_CONFIG,
+        NODE_ENV: 'production',
+        EMAIL_FROM,
+      }),
     ).toThrow(/RESEND_API_KEY: es obligatoria/);
   });
 
@@ -81,6 +149,7 @@ describe('NotificationsModule en el Worker', () => {
     try {
       WorkerModule.register({
         REDIS_URL,
+        ...QUEUE_CONFIG,
         NODE_ENV: 'production',
         RESEND_API_KEY,
       });

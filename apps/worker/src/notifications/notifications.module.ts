@@ -1,18 +1,26 @@
 import { DynamicModule, Module } from '@nestjs/common';
-import { EmailConfig, resolveEmailSettings } from '@app/config';
+import { resolveEmailSettings } from '@app/config';
+import type { EmailConfig, EmailQueueConfig } from '@app/config';
 import {
+  EMAIL_QUEUE,
   EmailSender,
+  EmailTemplateRenderer,
   NullEmailSender,
   ResendEmailSender,
+  UnavailableTemplateRenderer,
+  emailJobOptions,
 } from '@app/notifications';
+import { QueueModule } from '@app/queue';
+import { EmailProcessor } from './email.processor';
 
 /**
- * Provee `EmailSender` con el adaptador que indica la configuración. En
- * `production` sin clave o remitente, `register` lanza y el Worker no arranca.
+ * Cola `email` con su processor, y `EmailSender` con el adaptador que indica la
+ * configuración. En `production` sin clave o remitente, `register` lanza y el
+ * Worker no arranca.
  */
 @Module({})
 export class NotificationsModule {
-  static register(config: EmailConfig): DynamicModule {
+  static register(config: EmailConfig & EmailQueueConfig): DynamicModule {
     const settings = resolveEmailSettings(config);
     const sender: EmailSender =
       settings.provider === 'resend'
@@ -24,7 +32,23 @@ export class NotificationsModule {
         : new NullEmailSender();
     return {
       module: NotificationsModule,
-      providers: [{ provide: EmailSender, useValue: sender }],
+      imports: [
+        QueueModule.registerQueue({
+          name: EMAIL_QUEUE,
+          jobOptions: emailJobOptions({
+            attempts: config.EMAIL_QUEUE_ATTEMPTS,
+            backoffMs: config.EMAIL_QUEUE_BACKOFF_MS,
+          }),
+        }),
+      ],
+      providers: [
+        { provide: EmailSender, useValue: sender },
+        {
+          provide: EmailTemplateRenderer,
+          useClass: UnavailableTemplateRenderer,
+        },
+        EmailProcessor,
+      ],
       exports: [EmailSender],
     };
   }

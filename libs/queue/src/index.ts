@@ -21,6 +21,7 @@ export {
 export type {
   DeadLetterOutcome,
   DeadLetterPayload,
+  DeadLetterQueueOptions,
   DeadLetterSourceQueue,
   FailedJobSource,
   MoveToDeadLetterOptions,
@@ -71,4 +72,4 @@ export {
   sanitizeErrorMessage,
 } from './contextual-processor';
 export { QueueModule } from './queue.module';
-export type { QueueModuleOptions } from './queue.module';
+export type { QueueModuleOptions, QueueRegistration } from './queue.module';

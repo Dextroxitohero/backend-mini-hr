@@ -25,7 +25,11 @@ export type {
   VariableDoc,
 } from './load-config';
 export { resolveEmailSettings } from './email-settings';
-export type { EmailConfig, EmailSettings } from './email-settings';
+export type {
+  EmailConfig,
+  EmailQueueConfig,
+  EmailSettings,
+} from './email-settings';
 export { loadEnvFile } from './env-file';
 export {
   NODE_ENVS,
@@ -34,6 +38,7 @@ export {
   apiConfigSchema,
   appConfigSchemas,
   baseConfigSchema,
+  emailQueueConfigSchema,
   gatewayConfigSchema,
   workerConfigSchema,
 } from './app-schemas';

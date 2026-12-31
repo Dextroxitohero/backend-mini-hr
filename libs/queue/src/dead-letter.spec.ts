@@ -823,3 +823,23 @@ describe('DeadLetterQueue.reconcile (BE-01-FIX-03)', () => {
     expect(getFailed).not.toHaveBeenCalled();
   });
 });
+
+describe('DeadLetterQueue con sanitizeData (BE-07-002)', () => {
+  const sanitizeData = () => ({ limpio: true });
+
+  it('guarda los datos saneados al mover y al conciliar, sin tocar el job', async () => {
+    const queue = new FakeQueue('email.dlq');
+    const dlq = new DeadLetterQueue(queue as never, { sanitizeData });
+    const failed = job();
+    await dlq.moveToDeadLetter(failed as never, new Error('x'), { now: NOW });
+
+    const source = new FakeQueue('email');
+    source.seedFailed('43');
+    await dlq.reconcile(source as never);
+
+    const stored = await dlq.list();
+    expect(stored.map((entry) => entry.originalJobId)).toEqual(['42', '43']);
+    for (const entry of stored) expect(entry.data).toEqual({ limpio: true });
+    expect(failed.data).toEqual({ to: 'persona@example.test' });
+  });
+});

@@ -43,6 +43,7 @@ describe('RESEND_API_KEY y EMAIL_FROM', () => {
     'Mini HR <privado@example.invalid',
     'Mini, HR <privado@example.invalid>',
     'Mini\nBcc: x <privado@example.invalid>',
+    'Mini\nHR <privado@example.invalid>',
     'privado@example.invalid, privado@example.invalid',
   ])('EMAIL_FROM rechaza %j sin mostrarlo', (value) => {
     const message = messageOf(() =>

@@ -6,6 +6,11 @@ export type EmailConfig = Pick<
   'NODE_ENV' | 'RESEND_API_KEY' | 'EMAIL_FROM'
 >;
 
+export type EmailQueueConfig = Pick<
+  WorkerConfig,
+  'EMAIL_QUEUE_ATTEMPTS' | 'EMAIL_QUEUE_BACKOFF_MS'
+>;
+
 export type EmailSettings =
   | { readonly provider: 'null' }
   | {

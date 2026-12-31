@@ -29,6 +29,7 @@ describe('NullEmailSender', () => {
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockRestore();
 
+    expect(result.simulated).toBe(true);
     expect(result.providerMessageId).toMatch(/^null-[0-9a-f-]{36}$/);
     expect(lines).toHaveLength(1);
     expect(lines[0][0]).toMatchObject({

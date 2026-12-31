@@ -1,12 +1,31 @@
-// Envío de correo por un puerto desacoplado del proveedor (BE-07-001).
+// Envío de correo por un puerto desacoplado del proveedor (BE-07-001) y su cola
+// (BE-07-002).
 export { EmailSender } from './email-sender';
 export type { EmailMessage, EmailSendResult } from './email-sender';
 export { EmailSendError } from './email-send-error';
 export type {
+  EmailQuota,
   EmailSendErrorCode,
   EmailSendErrorDetails,
   EmailSendErrorKind,
 } from './email-send-error';
+export { parseEmailJob, withoutEmailSecrets } from './email-job';
+export type { EmailJobPayload, EmailJobRequest } from './email-job';
+export {
+  EMAIL_JOB_NAME,
+  EMAIL_QUEUE,
+  EmailQueueProducer,
+  emailJobOptions,
+} from './email-queue';
+export type { EmailRetryPolicy } from './email-queue';
+export {
+  EmailTemplateRenderer,
+  UnavailableTemplateRenderer,
+} from './email-template-renderer';
+export type {
+  EmailTemplateRequest,
+  RenderedEmail,
+} from './email-template-renderer';
 export { maskEmail } from './mask-email';
 export { NullEmailSender } from './null-email-sender';
 export {

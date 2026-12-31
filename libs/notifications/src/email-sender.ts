@@ -16,6 +16,8 @@ export interface EmailMessage {
 
 export interface EmailSendResult {
   readonly providerMessageId: string;
+  /** `true` si no se envió nada (adaptador nulo): nunca cuenta como enviado. */
+  readonly simulated: boolean;
 }
 
 /**
@@ -31,9 +33,13 @@ const RECIPIENT =
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,256}$/;
 const CONTROL = /\p{Cc}/u;
 
+export function isRecipient(address: string): boolean {
+  return RECIPIENT.test(address);
+}
+
 /** Rechaza, antes de llamar al proveedor, lo que ningún reintento arreglaría. */
 export function assertSendable(message: EmailMessage): void {
-  if (!RECIPIENT.test(message.to)) {
+  if (!isRecipient(message.to)) {
     throw new EmailSendError('invalid_recipient');
   }
   if (

@@ -1,4 +1,5 @@
 import { EmailSendError } from './email-send-error';
+import type { EmailQuota } from './email-send-error';
 import {
   EmailMessage,
   EmailSender,
@@ -96,9 +97,14 @@ export class ResendEmailSender extends EmailSender {
     // Quizá se envió, pero reintentar es seguro: con la misma clave, Resend
     // devuelve la respuesta original sin enviar otra vez (24 h).
     if (!id) throw new EmailSendError('invalid_response', { status });
-    return { providerMessageId: id };
+    return { providerMessageId: id, simulated: false };
   }
 }
+
+const QUOTAS = new Map<string | undefined, EmailQuota>([
+  ['daily_quota_exceeded', 'daily'],
+  ['monthly_quota_exceeded', 'monthly'],
+]);
 
 /** `providerName` solo decide la clasificación; nunca llega al mensaje. */
 function errorFromResponse(
@@ -106,7 +112,12 @@ function errorFromResponse(
   providerName: string | undefined,
 ): EmailSendError {
   if (status === 408) return new EmailSendError('timeout', { status });
-  if (status === 429) return new EmailSendError('rate_limited', { status });
+  if (status === 429) {
+    const quota = QUOTAS.get(providerName);
+    return quota
+      ? new EmailSendError('quota_exceeded', { status, quota })
+      : new EmailSendError('rate_limited', { status });
+  }
   if (status >= 500) {
     return new EmailSendError('provider_unavailable', { status });
   }

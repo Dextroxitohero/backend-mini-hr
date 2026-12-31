@@ -25,6 +25,6 @@ export class NullEmailSender extends EmailSender {
       recipient: maskEmail(message.to),
       providerMessageId,
     });
-    return { providerMessageId };
+    return { providerMessageId, simulated: true };
   }
 }

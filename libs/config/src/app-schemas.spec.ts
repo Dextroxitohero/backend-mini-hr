@@ -63,6 +63,8 @@ describe('esquemas por app', () => {
       NODE_ENV: 'test',
       REDIS_URL: SYNTHETIC_SECRETS.REDIS_URL,
       WORKER_SHUTDOWN_TIMEOUT_MS: 8_000,
+      EMAIL_QUEUE_ATTEMPTS: 5,
+      EMAIL_QUEUE_BACKOFF_MS: 5_000,
     });
   });
 
@@ -143,6 +145,26 @@ describe('worker', () => {
   );
 });
 
+describe('worker: reintentos de la cola email', () => {
+  const env = { NODE_ENV: 'production', ...SYNTHETIC_SECRETS };
+
+  it.each([
+    ['EMAIL_QUEUE_ATTEMPTS', 1, 8],
+    ['EMAIL_QUEUE_BACKOFF_MS', 1_000, 60_000],
+  ] as const)('%s acepta solo enteros en %i..%i', (key, min, max) => {
+    for (const good of [min, max]) {
+      expect(
+        loadConfig(workerConfigSchema, { ...env, [key]: String(good) }),
+      ).toMatchObject({ [key]: good });
+    }
+    for (const bad of [String(min - 1), String(max + 1), '2.5', 'abc']) {
+      expect(() =>
+        loadConfig(workerConfigSchema, { ...env, [key]: bad }),
+      ).toThrow(`${key}: debe ser un entero entre ${min} y ${max}`);
+    }
+  });
+});
+
 describe('timeouts de readiness', () => {
   const base = {
     NODE_ENV: 'production',
@@ -217,6 +239,12 @@ describe('.env.example', () => {
     expect(() => loadConfig(apiConfigSchema, envExample)).toThrow(
       /DATABASE_URL: es obligatoria[\s\S]*REDIS_URL: es obligatoria/,
     );
+  });
+
+  it('RESEND_API_KEY y las URL con credenciales están marcadas como secretos', () => {
+    expect(workerConfigSchema.RESEND_API_KEY.secret).toBe(true);
+    expect(workerConfigSchema.REDIS_URL.secret).toBe(true);
+    expect(apiConfigSchema.DATABASE_URL.secret).toBe(true);
   });
 
   it('deja vacíos los secretos', () => {

@@ -103,6 +103,28 @@ export const apiConfigSchema = {
   }),
 } as const;
 
+/**
+ * Reintentos de la cola `email` (BE-07-002). En el peor caso admitido, 8
+ * intentos con base de 60 s, las esperas suman 60 x (2^7 - 1) s = 2 h 7 min:
+ * muy por debajo de las 24 h que Resend recuerda la clave idempotente.
+ */
+export const emailQueueConfigSchema = {
+  EMAIL_QUEUE_ATTEMPTS: integer({
+    min: 1,
+    max: 8,
+    default: 5,
+    description:
+      'Intentos totales de envío de cada correo (1 = sin reintentos).',
+  }),
+  EMAIL_QUEUE_BACKOFF_MS: integer({
+    min: 1_000,
+    max: 60_000,
+    default: 5_000,
+    description:
+      'Espera (ms) antes del primer reintento de un correo; se duplica en cada reintento.',
+  }),
+} as const;
+
 /** El Worker no expone HTTP. Consume colas BullMQ en Redis (BE-01-010). */
 export const workerConfigSchema = {
   ...baseConfigSchema,
@@ -129,6 +151,7 @@ export const workerConfigSchema = {
     description:
       'Remitente de los correos (usuario@dominio o Nombre <usuario@dominio>). Obligatorio en production y siempre que haya RESEND_API_KEY.',
   }),
+  ...emailQueueConfigSchema,
 } as const;
 
 export type GatewayConfig = ConfigOf<typeof gatewayConfigSchema>;

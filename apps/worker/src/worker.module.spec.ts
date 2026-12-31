@@ -3,10 +3,38 @@ import { Test } from '@nestjs/testing';
 import { WorkerLifecycleService } from './worker-lifecycle.service';
 import { WorkerModule } from './worker.module';
 
-// URL sintética: sin colas registradas, BullMQ no abre conexión a Redis.
+// Sin Redis: Queue y Worker de BullMQ sustituidos por dobles.
+jest.mock('bullmq', () => {
+  class Base {
+    on = jest.fn();
+    close = jest.fn().mockResolvedValue(undefined);
+    setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
+    upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
+  }
+  return {
+    ...jest.requireActual<object>('bullmq'),
+    Queue: class extends Base {
+      constructor(
+        readonly name: string,
+        readonly opts: unknown,
+      ) {
+        super();
+      }
+    },
+    Worker: class extends Base {
+      constructor(readonly name: string) {
+        super();
+      }
+    },
+  };
+});
+
+// URL sintética.
 const config = {
   NODE_ENV: 'test',
   REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
+  EMAIL_QUEUE_ATTEMPTS: 5,
+  EMAIL_QUEUE_BACKOFF_MS: 5_000,
 } as const;
 
 describe('WorkerModule', () => {
