@@ -127,11 +127,20 @@ Leer y escribir en la misma transacción no basta: en `READ COMMITTED`, el nivel
 
 En los dos primeros casos bastaría con bloquear la fila del rol antes de leer sus permisos. Al revocar no, porque cada petición bloquea una fila distinta. Opciones válidas en PostgreSQL:
 
-- **Recomendada:** bloquear la fila del tenant (`SELECT … FOR UPDATE`) antes de la primera lectura y hasta confirmar. Cubre los tres casos.
+- **Recomendada:** bloquear la fila del tenant con `SELECT … FOR NO KEY UPDATE` antes de la primera lectura y hasta confirmar. Cubre los tres casos. No uses `FOR UPDATE`: choca con el `FOR KEY SHARE` que toma cada inserción con una FK al tenant y frenaría las de otros módulos. `FOR NO KEY UPDATE` no choca con él, pero sí excluye a otra transacción igual.
 - Bloquear la fila del rol y, al revocar, además todas las asignaciones a roles administradores del tenant, en un orden fijo (por ejemplo, por membresía y rol) para evitar interbloqueos. En `READ COMMITTED`, el recuento va en una consulta posterior a la que obtiene el bloqueo.
 - `SERIALIZABLE`, repitiendo la operación completa si hay conflicto.
 
-`role-grants.controller.spec.ts` intercala dos peticiones operación a operación en cada caso. Repite la prueba con un bloqueo insuficiente (solo el rol, o ninguno) para demostrar que la carrera ocurriría.
+En cualquiera de ellas, `run` decide según el error:
+
+| Error                                                         | Qué hace `run`                                                                                                                                               |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Conflicto de serialización (`40001`) o interbloqueo (`40P01`) | Repite `work` completo en una transacción nueva, con un límite de intentos, **también si surgió en una consulta dentro de `work`**. Al agotarlos, lo propaga |
+| Cualquier otro error de `work` (`404`, `422`, `409`…)         | Lo propaga sin repetir                                                                                                                                       |
+
+Para que funcione, un caso de uso no captura los errores de `tx` ni audita dentro de `work`.
+
+`role-grants.controller.spec.ts` intercala dos peticiones operación a operación en cada caso, y comprueba que cada escritura hace sus lecturas en su misma transacción. Repite la prueba con un bloqueo insuficiente (solo el rol, o ninguno) para demostrar que la carrera ocurriría.
 
 Lo mismo se aplica a cualquier otra operación que quite administradores, como desactivar un rol de sistema, restringir a empresas una membresía, suspenderla o darla de baja, cuando existan. El alcance de empresa de la membresía también se lee con el bloqueo ya tomado: si se leyera antes, otra petición podría quitarle la restricción y se revocaría sin contar.
 
@@ -179,6 +188,78 @@ Estos nombres pueden cambiar en 12-audit, que los unificará con los del fronten
 No se auditan las lecturas, un `404` porque el repositorio no encontró el rol, los errores de validación, un nombre repetido ni un `403` del guard.
 
 Se registra con `recordAudit`, que no espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; 12-audit debe guardarlo en la misma transacción.
+
+## Matriz de autorización (BE-05-010)
+
+Dos matrices prueban la cadena completa, de la sesión y los roles a la respuesta HTTP. Todas las filas de rbac envían cabeceras falsificadas de usuario, tenant, empresa, ámbito y permisos; las de `libs/authz` se ejecutan con y sin ellas.
+
+- `libs/authz/src/authorization-matrix.spec.ts`: guard y `AccessPolicy`, con rutas sintéticas.
+- `authorization-matrix.spec.ts` (este módulo): cada ruta con permiso contra cada tipo de actor, y los recursos propios y ajenos. Falla si aparece una ruta que no esté en la tabla.
+
+Estos casos ya estaban cubiertos por separado, con el contexto puesto a mano o sin cabeceras:
+
+| Casos                                                      | Dónde                                                                                                    |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Decoradores del guard por ámbito, `401` y `403`            | `permissions.guard.spec.ts`, «matriz de acceso»                                                          |
+| `AccessPolicy` sin HTTP: tenant, empresa y dueño           | `access-policy.spec.ts`                                                                                  |
+| Rol inactivo, ajeno o con claves desconocidas, sin HTTP    | `resolve-effective-permissions.spec.ts`                                                                  |
+| Contextos y cabeceras en `GET /permissions` y `/effective` | `permissions.controller.spec.ts`, `effective-permissions.spec.ts`                                        |
+| Permiso exacto, `self`, plataforma y sin sesión, por ruta  | `roles.controller.spec.ts` y `role-grants.controller.spec.ts`, «permiso de la ruta»                      |
+| Rol o membresía de otro tenant (`404`)                     | Los mismos, «aislamiento por tenant»                                                                     |
+| Empresa ajena y restringida (`404`, `422`), escalamiento   | `role-grants.controller.spec.ts`, «actor restringido a empresas» y «reglas»; `role-grant.policy.spec.ts` |
+
+## Mutaciones comprobadas (BE-05-010)
+
+Son 33. Cada cambio, aplicado por separado, hace fallar al menos un test de las matrices o de `role-grants.controller.spec.ts`:
+
+- **Sin contexto** (1)
+  - Guard: tratar la falta de sesión como 403
+- **Tenant** (2)
+  - AccessPolicy: no comparar el tenant del recurso
+  - Resolutor: aceptar un rol de otro tenant
+- **Plataforma** (2)
+  - Permitir permisos de tenant en un contexto de plataforma
+  - Permitir permisos de plataforma en un contexto de tenant
+- **Empresa** (4)
+  - AccessPolicy: no comprobar la empresa del recurso
+  - AccessPolicy: aceptar un recurso sin empresa con un actor restringido
+  - Aceptar un alcance restringido sin empresas
+  - Rutas de rbac: no comprobar las empresas de la membresía
+- **Self** (2)
+  - AccessPolicy: no comprobar el dueño
+  - Permitir permisos de tenant y empresa en un contexto self
+- **Denegación por recurso** (1)
+  - AccessPolicy: responder 403 en vez de 404
+- **Rol inactivo** (1)
+  - Resolutor: no comprobar que el rol esté activo
+- **Permiso inexistente** (1)
+  - Resolutor: aceptar `recurso:*` como comodín
+- **Cabeceras** (5)
+  - Tomar el usuario de `x-user-id`
+  - Tomar el tenant de `x-tenant-id`
+  - Tomar la empresa de `x-company-id`
+  - Tomar el ámbito de `x-scope`
+  - Sumar los permisos de `x-permissions`
+- **Rutas de rbac** (3)
+  - Permitir otorgar permisos no poseídos
+  - Permitir que un actor restringido gestione roles
+  - Añadir una ruta que no está en la matriz
+- **L-1: reintento** (3)
+  - Asignar: auditar dentro de `work`
+  - Revocar: capturar los errores de `tx` y responder 409
+  - PUT: capturar los errores de `tx` y responder 409
+- **L-3: rol de sistema** (1)
+  - Eximir a los roles `system` de la comprobación de permisos al asignar
+- **L-4: transacción anterior** (7)
+  - Asignar: leer antes el rol
+  - Asignar: leer antes la membresía
+  - Asignar: leer antes la asignación
+  - Revocar: leer antes el rol
+  - Revocar: leer antes la membresía
+  - Revocar: leer antes la asignación
+  - PUT: leer antes el rol
+
+L-2 (el tipo de bloqueo de la fila del tenant) solo está documentado: sin adaptador de PostgreSQL no hay SQL que un test pueda comprobar.
 
 ## Mutaciones comprobadas (BE-05-006)
 

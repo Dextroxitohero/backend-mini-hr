@@ -94,6 +94,10 @@ const assignment = (
 /** Qué bloquea una transacción hasta terminar. Solo `tenant` cumple el puerto. */
 type Locking = 'tenant' | 'role' | 'none';
 
+/** Como en el puerto: `work` se repite, con límite, solo ante un conflicto. */
+const MAX_ATTEMPTS = 3;
+const SERIALIZATION_FAILURE = '40001';
+
 /**
  * Adaptador en memoria de los tres puertos. Solo existe en este archivo: en
  * runtime responde `UnavailableRoleGrantStore`.
@@ -121,6 +125,12 @@ class InMemoryGrants
   start: Promise<void> = Promise.resolve();
   /** Recuentos de administradores hechos. */
   counts = 0;
+  /** Lo que hizo cada intento de transacción, en orden. */
+  attempts: string[][] = [];
+  /** Escrituras que aún fallarán con un conflicto de serialización. */
+  conflicts = 0;
+  /** Permisos del rol y alcance de la membresía al guardar cada asignación. */
+  granted: { keys?: readonly string[]; access?: CompanyAccess }[] = [];
   private readonly locks = new Map<string, Promise<void>>();
 
   reset(): void {
@@ -133,6 +143,9 @@ class InMemoryGrants
     this.arrived = 0;
     this.start = Promise.resolve();
     this.counts = 0;
+    this.attempts = [];
+    this.conflicts = 0;
+    this.granted = [];
     this.locks.clear();
   }
 
@@ -151,7 +164,16 @@ class InMemoryGrants
     try {
       await this.start;
       await turn;
-      return await work(this.transaction(lock));
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await work(this.transaction(lock));
+        } catch (error) {
+          const { code } = error as { code?: string };
+          if (code !== SERIALIZATION_FAILURE || attempt === MAX_ATTEMPTS) {
+            throw error;
+          }
+        }
+      }
     } finally {
       for (const release of releases) release();
     }
@@ -172,14 +194,27 @@ class InMemoryGrants
   ): RoleGrantTransaction {
     const is = (membershipId: string, roleId: string) => (a: RoleAssignment) =>
       a.membershipId === membershipId && a.roleId === roleId;
+    const steps: string[] = [];
+    this.attempts.push(steps);
+    /** El conflicto surge dentro de `work`, como en PostgreSQL. */
+    const write = (step: string) => {
+      steps.push(step);
+      if (this.conflicts === 0) return;
+      this.conflicts -= 1;
+      throw Object.assign(new Error('could not serialize access'), {
+        code: SERIALIZATION_FAILURE,
+      });
+    };
     return {
       roles: {
         findById: async (tenantId, roleId) => {
+          steps.push('role');
           await lock('role', roleId);
           const found = await this.in(tenantId, () => this.roles);
           return found.find(({ id }) => id === roleId) ?? null;
         },
         replacePermissions: async (tenantId, roleId, permissionKeys) => {
+          write('replacePermissions');
           const found = await this.in(tenantId, () => this.roles);
           const current = found.find(({ id }) => id === roleId);
           if (!current) throw new Error('El rol no está bloqueado');
@@ -188,19 +223,34 @@ class InMemoryGrants
           return updated;
         },
       },
-      memberships: this,
+      memberships: {
+        findById: (tenantId, membershipId) => {
+          steps.push('membership');
+          return this.findById(tenantId, membershipId);
+        },
+      },
       assignments: {
         find: async (tenantId, membershipId, roleId) => {
+          steps.push('assignment');
           const found = await this.in(tenantId, () => this.assigned);
           return found.find(is(membershipId, roleId)) ?? null;
         },
         create: async (tenantId, data) => {
+          write('create');
           await this.in(tenantId, () => []);
+          this.granted.push({
+            keys: this.roles.find(({ id }) => id === data.roleId)
+              ?.permissionKeys,
+            access: this.members.find(
+              (m) => m.membershipId === data.membershipId,
+            )?.companyAccess,
+          });
           const created = { ...data, tenantId, assignedAt: NOW };
           this.assigned.push(created);
           return created;
         },
         delete: async (tenantId, membershipId, roleId) => {
+          write('delete');
           const found = await this.in(tenantId, () => this.assigned);
           const revoked = found.filter(is(membershipId, roleId));
           this.assigned = this.assigned.filter((a) => !revoked.includes(a));
@@ -208,6 +258,7 @@ class InMemoryGrants
       },
       administrators: {
         countActiveAdministrators: async (tenantId, excluded) => {
+          steps.push('count');
           this.counts += 1;
           await this.in(tenantId, () => []);
           return this.administrators(tenantId, excluded).length;
@@ -789,6 +840,30 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
     );
   });
 
+  describe('asignar un rol de sistema sin tener sus permisos', () => {
+    it.each<[string, AuthorizationContext, Partial<TargetMembership>]>([
+      ['a otro usuario', ACTOR, {}],
+      ['a uno mismo', ACTOR, { userId: 'usuario-a' }],
+      [
+        'a uno mismo, restringido a empresas',
+        RESTRICTED,
+        { userId: 'usuario-a', companyAccess: only('e-1') },
+      ],
+    ])('nadie se hace administrador: %s', async (_label, actor, overrides) => {
+      context = {
+        ...actor,
+        permissions: PERMISSIONS.filter((key) => key !== 'roles:update'),
+      };
+      store.roles = [adminRole('admin')];
+      store.members = [membership('m-1', overrides)];
+      expect(await call(...assign('m-1', 'admin'))).toEqual(ESCALATION);
+      expect(store.assigned).toEqual([]);
+      expect(record.mock.calls).toEqual(
+        audited(assignmentEvent('create', 'm-1/admin', 'permission_not_held')),
+      );
+    });
+  });
+
   describe('actor restringido a empresas (D-11)', () => {
     beforeEach(() => {
       context = RESTRICTED;
@@ -874,7 +949,10 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
   });
 
   describe('concurrencia (M-3 de BE-05-007 y M-1 de BE-05-008)', () => {
-    type Attempt = readonly [actor: AuthorizationContext, request: Request];
+    /** Una petición, u otra transacción del tenant que aún no tiene endpoint. */
+    type Attempt =
+      | readonly [actor: AuthorizationContext, request: Request]
+      | (() => Promise<{ readonly status: number }>);
     const OWNER = { ...ACTOR, permissions: [...PERMISSIONS, 'audit:read'] };
 
     /**
@@ -886,7 +964,9 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       store.start = new Promise((resolve) => {
         start = resolve;
       });
-      const send = ([actor, request]: Attempt) => {
+      const send = (attempt: Attempt) => {
+        if (typeof attempt === 'function') return attempt();
+        const [actor, request] = attempt;
         context = actor;
         return call(...request);
       };
@@ -1011,6 +1091,159 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
         expect(record).toHaveBeenCalledTimes(assigned);
       },
     );
+
+    it.each<[Locking, string[]]>([
+      ['tenant', ['roles:read']],
+      ['none', ['roles:read', 'audit:read']],
+    ])(
+      'POST y PUT: al guardar, el rol tiene los permisos comprobados (%s)',
+      async (locking, keys) => {
+        store.locking = locking;
+        store.roles = [role('r-1')];
+        store.members = [membership('m-1')];
+        expect(
+          await race(
+            [ACTOR, assign('m-1', 'r-1')],
+            [OWNER, putKeys('r-1', ['roles:read', 'audit:read'])],
+          ),
+        ).toEqual([201, 200]);
+        expect(store.granted).toMatchObject([{ keys }]);
+      },
+    );
+
+    it.each<[Locking, number]>([
+      ['tenant', 1],
+      ['none', 2],
+    ])(
+      'DELETE y DELETE: la misma revocación se audita una vez (%s)',
+      async (locking, events) => {
+        store.locking = locking;
+        store.roles = [role('r-1')];
+        store.members = [membership('m-1')];
+        store.assigned = [assignment('m-1', 'r-1')];
+        const request = revoke('m-1', 'r-1');
+        expect(await race([ACTOR, request], [ACTOR, request])).toEqual([
+          204, 204,
+        ]);
+        expect(record).toHaveBeenCalledTimes(events);
+      },
+    );
+
+    describe('mientras cambia el alcance de empresa de la membresía', () => {
+      /** Cambia `m-1` en su propia transacción, con el bloqueo del puerto. */
+      const changeAccess =
+        (companyAccess: CompanyAccess, when = () => true) =>
+        () =>
+          store.run('tenant-a', async () => {
+            await nextTurn();
+            if (when()) {
+              store.members[0] = membership('m-1', { companyAccess });
+              store.assigned = store.assigned.filter(
+                (a) => a.membershipId === 'm-1',
+              );
+            }
+            return { status: 200 };
+          });
+
+      it('no se asigna a una membresía que ya salió de las empresas del actor', async () => {
+        const reset = () => {
+          store.reset();
+          store.roles = [role('r-1')];
+          store.members = [membership('m-1', { companyAccess: only('e-1') })];
+        };
+        const post: Attempt = [RESTRICTED, assign('m-1', 'r-1')];
+        const move = changeAccess(only('e-9'));
+
+        reset();
+        expect(await race(post, move)).toEqual([201, 200]);
+        expect(store.granted).toMatchObject([{ access: only('e-1') }]);
+        reset();
+        expect(await race(move, post)).toEqual([200, 404]);
+        expect(store.granted).toEqual([]);
+      });
+
+      it('no se revoca sin contar a quien pasa a ser el único administrador', async () => {
+        const reset = () => {
+          store.reset();
+          store.roles = [adminRole('admin')];
+          store.members = [
+            membership('m-1', { companyAccess: only('e-1') }),
+            membership('m-2'),
+          ];
+          store.assigned = [
+            assignment('m-1', 'admin'),
+            assignment('m-2', 'admin'),
+          ];
+        };
+        const remove: Attempt = [ACTOR, revoke('m-1', 'admin')];
+        // Quita la restricción a m-1 y revoca a m-2, solo si m-1 aún es admin.
+        const relieve = changeAccess(UNRESTRICTED, () =>
+          store.assigned.some((a) => a.membershipId === 'm-1'),
+        );
+
+        reset();
+        expect(await race(remove, relieve)).toEqual([204, 200]);
+        expect(store.administrators('tenant-a')).toEqual(['m-2']);
+        reset();
+        expect(await race(relieve, remove)).toEqual([200, 409]);
+        expect(store.administrators('tenant-a')).toEqual(['m-1']);
+      });
+    });
+
+    /** Cada escritura con las lecturas de las que depende. */
+    const WRITES: [Request, steps: string[], status: number][] = [
+      [putKeys('r-1', []), ['role', 'replacePermissions'], 200],
+      [
+        assign('m-2', 'r-1'),
+        ['role', 'membership', 'assignment', 'create'],
+        201,
+      ],
+      [
+        revoke('m-1', 'admin'),
+        ['role', 'membership', 'assignment', 'count', 'delete'],
+        204,
+      ],
+    ];
+    const seed = () => {
+      store.roles = [role('r-1'), adminRole('admin')];
+      store.members = [membership('m-1'), membership('m-2')];
+      store.assigned = [assignment('m-1', 'admin'), assignment('m-2', 'admin')];
+    };
+
+    it.each(WRITES)(
+      '%j: lee y escribe en una sola transacción',
+      async (request, steps, status) => {
+        seed();
+        expect((await call(...request)).status).toBe(status);
+        expect(store.attempts).toEqual([steps]);
+      },
+    );
+
+    describe('conflicto de serialización dentro de `work`', () => {
+      it.each(WRITES)(
+        '%j: se repite entera y se audita una sola vez',
+        async (request, steps, status) => {
+          seed();
+          store.conflicts = MAX_ATTEMPTS - 1;
+          expect((await call(...request)).status).toBe(status);
+          expect(store.attempts).toEqual([steps, steps, steps]);
+          expect(record).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it.each(WRITES)(
+        '%j: al agotar los intentos falla sin guardar ni auditar',
+        async (request) => {
+          seed();
+          const before = saved();
+          store.conflicts = MAX_ATTEMPTS;
+          expect(await call(...request)).toEqual(envelope('INTERNAL_ERROR'));
+          expect(store.attempts).toHaveLength(MAX_ATTEMPTS);
+          expect(saved()).toEqual(before);
+          expect(record).not.toHaveBeenCalled();
+        },
+      );
+    });
   });
 
   describe('validación de la entrada', () => {

@@ -55,10 +55,12 @@ export interface RoleGrantTransaction {
  * se comportan como si se ejecutaran una detrás de otra. En PostgreSQL, una de
  * estas dos opciones; leer y escribir en la misma transacción no basta:
  *
- * - bloquear la fila del tenant (`SELECT … FOR UPDATE`) antes de la primera
- *   lectura y hasta confirmar. **Bloquear solo la fila del rol o la asignación no
- *   basta:** dos revocaciones simultáneas de administradores con roles distintos
- *   bloquearían filas distintas y dejarían al tenant sin ninguno;
+ * - bloquear la fila del tenant con `SELECT … FOR NO KEY UPDATE` antes de la
+ *   primera lectura y hasta confirmar. Excluye a otra transacción igual y, a
+ *   diferencia de `FOR UPDATE`, no frena las inserciones de otros módulos con una
+ *   FK al tenant. **Bloquear solo la fila del rol o la asignación no basta:** dos
+ *   revocaciones simultáneas de administradores con roles distintos bloquearían
+ *   filas distintas y dejarían al tenant sin ninguno;
  * - `SERIALIZABLE`, repitiendo `work` completo si hay conflicto.
  *
  * También respetan ese orden las demás escrituras de roles, asignaciones y
@@ -66,9 +68,17 @@ export interface RoleGrantTransaction {
  */
 export abstract class RoleGrantTransactions {
   /**
-   * Ejecuta `work` y confirma. Si `work` lanza, no guarda nada, no lo repite y
-   * propaga el error. Como `work` puede ejecutarse más de una vez, solo tiene
-   * efectos a través de `tx`: un cambio se audita después de confirmar.
+   * Ejecuta `work` y confirma. Si algo falla, no guarda nada, y entonces:
+   *
+   * - **Conflicto de serialización (`40001`) o interbloqueo (`40P01`):** repite
+   *   `work` completo en una transacción nueva, con un límite de intentos. Puede
+   *   surgir al confirmar o en una consulta de `tx`, y en ese caso es `work` quien
+   *   lanza: también se repite. Al agotar los intentos, propaga el error.
+   * - **Cualquier otro error de `work`** (`404`, `422`, `409`…): lo propaga sin
+   *   repetir.
+   *
+   * Por eso `work` no captura los errores de `tx` y solo tiene efectos a través de
+   * él: un cambio se audita después de confirmar.
    */
   abstract run<T>(
     tenantId: string,
