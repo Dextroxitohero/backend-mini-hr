@@ -156,6 +156,17 @@ describe('consulta de auditoría (contracts/API.md §13.2)', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ['actorId', 128],
+    ['requestId', 128],
+    ['resourceId', 257],
+  ])('%s se mide en code points: %d emojis, no uno más', (field, max) => {
+    expect(issues({ [field]: '😀'.repeat(max) })).toEqual([]);
+    expect(issues({ [field]: '😀'.repeat(max + 1) })).toEqual([
+      { field, issue: 'invalid' },
+    ]);
+  });
+
   it.each(['0', '101', '-1', '1.5', 'x', '', '1e1', ' 5', ['5', '5']])(
     'limit=%j está fuera de rango, y la exportación lo ignora',
     (limit) => {
@@ -237,6 +248,49 @@ describe('cursor', () => {
   it('un `to` explícito manda sobre el del cursor', () => {
     const to = before(2);
     expect(search({ cursor, to }).criteria.to).toEqual(new Date(to));
+  });
+
+  // El fin del rango sale del cursor: el límite se comprueba igual (§13.2).
+  describe('con un rango inválido', () => {
+    const ending = (to: string) =>
+      encodeAuditCursor('-occurredAt', new Date(to), last);
+    const invalid = [{ field: 'from', issue: 'invalid' }];
+    const tooLong = [{ field: 'from', issue: 'out_of_range' }];
+
+    it.each<[string, Record<string, string>, object[]]>([
+      [
+        'fin del cursor a más de 366 días de `from`',
+        { cursor: ending(before(-300)), from: before(66, 1) },
+        tooLong,
+      ],
+      [
+        'fin del cursor a 366 días justos',
+        { cursor: ending(before(-300)), from: before(66) },
+        [],
+      ],
+      [
+        'fin del cursor anterior a `from`',
+        { cursor: ending(before(10)), from: before(9) },
+        invalid,
+      ],
+      [
+        'fin del cursor igual a `from`',
+        { cursor: ending(before(10)), from: before(10) },
+        invalid,
+      ],
+      [
+        '`from` y `to` explícitos a más de 366 días',
+        { cursor, from: before(367), to: before(0) },
+        tooLong,
+      ],
+      [
+        '`from` explícito posterior a `to`',
+        { cursor, from: before(1), to: before(2) },
+        invalid,
+      ],
+    ])('%s', (_label, query, expected) => {
+      expect(issuesOf(() => search(query))).toEqual(expected);
+    });
   });
 
   it.each<[string, unknown]>([

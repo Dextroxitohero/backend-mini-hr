@@ -37,10 +37,12 @@ const jestConfig: Config = {
   ],
   coverageDirectory: './coverage',
   coverageReporters: ['text', 'text-summary', 'lcov'],
-  // Umbral mínimo por librería compartida (BE-01-016): `test:cov` falla si baja.
+  // Umbral mínimo (BE-01-016, BE-12-009): `test:cov` falla si baja.
   coverageThreshold: {
-    // Sin umbral global: solo las librerías compartidas (criterio BE-01-016).
-    global: {},
+    // Jest lo aplica a lo que no tiene umbral propio aquí abajo.
+    global: { statements: 95, branches: 90, functions: 95, lines: 95 },
+    './apps/api/src/modules/audit/': { lines: 95 },
+    './libs/audit/': { lines: 95 },
     './libs/authz/': { lines: 80 },
     './libs/common/': { lines: 80 },
     './libs/config/': { lines: 80 },

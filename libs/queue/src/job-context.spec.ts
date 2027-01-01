@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { RequestContext, isValidRequestId } from '@app/common';
 import type { Job } from 'bullmq';
 import {
@@ -188,6 +189,15 @@ describe('runInJobContext', () => {
       jobName: 'send',
     });
     expect(loggedWithId).toBe(GENERATED);
+  });
+
+  it('sin dependencias: avisa en el log con el id derivado del job', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockReturnValue();
+    const unsafe = job({ x: 1 });
+    const { requestId } = runInJobContext(unsafe, (_p, ctx) => ctx);
+    expect(requestId).toBe(generatedRequestId(unsafe));
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
 

@@ -7,13 +7,16 @@ const MAX_ID_LENGTH = 128;
  */
 const MAX_RESOURCE_ID_LENGTH = 2 * MAX_ID_LENGTH + 1;
 
+/** Límite en code points, no en unidades UTF-16 (contracts/API.md §11.4). */
 const isOpaqueId = (value: unknown, maxLength: number): value is string =>
   typeof value === 'string' &&
   value !== '' &&
-  value.length <= maxLength &&
+  // Un code point ocupa dos unidades como mucho: lo enorme no se recorre.
+  value.length <= 2 * maxLength &&
+  [...value].length <= maxLength &&
   !hasControlCharacter(value);
 
-/** Id opaco de un evento: hasta 128 caracteres, sin los de control. */
+/** Id opaco de un evento: hasta 128 code points, sin los de control. */
 export const isAuditId = (value: unknown): value is string =>
   isOpaqueId(value, MAX_ID_LENGTH);
 

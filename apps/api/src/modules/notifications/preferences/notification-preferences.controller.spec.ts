@@ -519,6 +519,24 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
       expect(record.mock.calls).toEqual(changed('welcome.email.allowed'));
     });
 
+    // Las preferencias son de la persona, no de una empresa: con la del actor,
+    // otros restringidos a ella verían el evento (12-audit, regla 6).
+    it.each([[['empresa-1']], [['empresa-1', 'empresa-2']]])(
+      'un actor restringido a %j no pone su empresa',
+      async (companyIds) => {
+        identity = user({
+          companyAccess: { kind: 'restricted', companyIds },
+        });
+        await api.put({ items: [setting('welcome')] }, headers);
+        expect(record.mock.calls).toEqual(changed('welcome.email.allowed'));
+        record.mockClear();
+        await api.put({ items: [setting('otp')] }, headers);
+        expect(record.mock.calls).toEqual(
+          audited({ outcome: 'denied', reason: 'critical_preference' }),
+        );
+      },
+    );
+
     it('sin evento si nada cambia de verdad', async () => {
       // Registrar lo que ya valía por defecto.
       await api.put({ items: [setting('welcome', true)] });

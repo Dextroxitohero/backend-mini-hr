@@ -71,6 +71,34 @@ describe('CSV de auditoría (contracts/API.md §13.2)', () => {
     },
   );
 
+  // Con `;` como separador de listas, la hoja de cálculo parte ahí la celda.
+  it.each(['=', '+', '-', '@', '\t', '\r'])(
+    'neutraliza cada tramo tras `;` que empieza por %j',
+    (start) => {
+      const quoted = (text: string) => (start === '\r' ? `"${text}"` : text);
+      expect(cell(`a;${start}1`)).toBe(quoted(`a;'${start}1`));
+      expect(cell(`${start}1;b;${start}2;;${start}3`)).toBe(
+        quoted(`'${start}1;b;'${start}2;;'${start}3`),
+      );
+      expect(cell(`a;b${start}1`)).not.toContain("'");
+    },
+  );
+
+  it('tras `;`, también entrecomilla después de neutralizar', () => {
+    expect(cell('a;=HYPERLINK("x","y")')).toBe(`"a;'=HYPERLINK(""x"",""y"")"`);
+  });
+
+  it('en `changes`, neutraliza cada cambio y no toca los separadores', () => {
+    const change = 'set' as const;
+    const csv = toAuditCsv([
+      {
+        ...EVENT,
+        changes: ['name', '=1', '@x'].map((field) => ({ field, change })),
+      },
+    ]);
+    expect(csv).toMatch(/,name:set;'=1:set;'@x:set\r\n$/);
+  });
+
   it('entrecomilla después de neutralizar', () => {
     expect(cell('=HYPERLINK("http://x","y")')).toBe(
       `"'=HYPERLINK(""http://x"",""y"")"`,

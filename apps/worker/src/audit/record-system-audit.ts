@@ -4,8 +4,16 @@ import type { AuditAttempt, AuditSink } from '@app/audit';
 
 const logger = new Logger('SystemAudit');
 
-/** De quién es el evento. `'platform'` lo ve la plataforma, no un tenant. */
-export type SystemAuditScope = { readonly tenantId: string } | 'platform';
+/**
+ * Ámbito de plataforma: el evento lo ve la plataforma, no un tenant. Es un
+ * símbolo porque JSON no puede representarlo: ningún dato de un job, tampoco el
+ * texto `"platform"`, crea un evento de plataforma.
+ */
+export const PLATFORM_SCOPE: unique symbol = Symbol('platform');
+
+/** De quién es el evento. */
+export type SystemAuditScope =
+  { readonly tenantId: string } | typeof PLATFORM_SCOPE;
 
 /** Lo que indica un processor: todo menos el actor, y el ámbito explícito. */
 export type SystemAuditAttempt = Omit<AuditAttempt, 'actor' | 'tenantId'> & {
@@ -24,23 +32,31 @@ export type SystemAuditAttempt = Omit<AuditAttempt, 'actor' | 'tenantId'> & {
  * `JobContext.tenantId` no compila como `scope.tenantId` sin comprobarlo: su
  * `null` significa «desconocido», no «plataforma». Si aun así llega un tenant
  * desconocido o inválido, no se registra el evento y queda un aviso en el log:
- * como evento de plataforma, lo vería quien no debe (12-audit, regla 6).
+ * como evento de plataforma, lo vería quien no debe (12-audit, regla 6). Un
+ * `attempt` que no se puede leer, como `null` sin tipar, también deja solo un
+ * aviso (regla 4).
  */
 export function recordSystemAudit(
   sink: AuditSink,
-  { scope, ...attempt }: SystemAuditAttempt,
+  attempt: SystemAuditAttempt,
   reason?: string,
 ): void {
-  const tenantId = scope === 'platform' ? null : tenantOf(scope);
-  if (tenantId === undefined) {
-    warnUnknownTenant();
-    return;
+  try {
+    const { scope, ...fields } = attempt;
+    const tenantId = scope === PLATFORM_SCOPE ? null : tenantOf(scope);
+    if (tenantId === undefined) {
+      warnSkipped('unknown_tenant');
+      return;
+    }
+    recordAudit(
+      sink,
+      { ...fields, tenantId, actor: { type: 'system', id: null } },
+      reason,
+    );
+  } catch {
+    // Solo puede fallar la lectura de `attempt`: `recordAudit` no lanza.
+    warnSkipped('invalid_attempt');
   }
-  recordAudit(
-    sink,
-    { ...attempt, tenantId, actor: { type: 'system', id: null } },
-    reason,
-  );
 }
 
 /** `undefined` si no es un id válido; el tipo no protege de un dato sin tipar. */
@@ -51,12 +67,9 @@ function tenantOf(scope: { readonly tenantId: unknown }): string | undefined {
 }
 
 /** Sin el valor rechazado. El `requestId` lo añade el logger. */
-function warnUnknownTenant(): void {
+function warnSkipped(reason: 'unknown_tenant' | 'invalid_attempt'): void {
   try {
-    logger.warn({
-      msg: 'system audit event skipped',
-      reason: 'unknown_tenant',
-    });
+    logger.warn({ msg: 'system audit event skipped', reason });
   } catch {
     // Sin log disponible, el job sigue adelante.
   }

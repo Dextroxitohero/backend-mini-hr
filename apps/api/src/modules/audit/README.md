@@ -44,7 +44,7 @@ Hay dos barreras: el repositorio filtra por ámbito y `AccessPolicy` comprueba c
 
 - **Evento:** `audit-export.create`, con los nombres de los filtros que envió el cliente (`sort` no es un filtro). No lleva valores ni número de filas. Se emite antes de entregar el archivo, y no con `400`, `422` ni `503`, porque no se exportó nada.
 - **Empresas:** el evento no lleva `companyId`, así que quien exporta con una membresía restringida no lo ve; sí quien ve todo el tenant.
-- **CSV:** primero se neutralizan las fórmulas con `'` y después se entrecomilla (RFC 4180).
+- **CSV:** primero se neutralizan las fórmulas con `'` y después se entrecomilla (RFC 4180). Se neutraliza el inicio de la celda y el de cada tramo tras `;`: una hoja de cálculo con ese separador de listas parte ahí la celda.
 - **Cabeceras:** `Content-Type` y `Content-Disposition` salen de `StreamableFile`, no de `@Header`: si no, un error saldría como un CSV adjunto.
 - **Memoria:** las filas se cargan de una vez, hasta 10 001.
 
@@ -64,3 +64,5 @@ Son 41. Cada cambio, aplicado por separado, hace fallar al menos un test de este
 - **Exportación** (8): 10 001 filas; truncar en vez de `422`; no auditar; actor `user` en plataforma; valores en `changes`; `sort` como filtro; orden fijo; ruta detrás de `:eventId`.
 - **CSV** (4): sin BOM; sin escape; sin el de TAB; comillas sin duplicar.
 - **Respuesta, runtime y catálogo** (4): devolver lo guardado entero; `reason` en los éxitos; lista vacía en vez de `503`; falta `audit-export.create`.
+
+**BE-12-009** añade 12: la segunda barrera solo sobre el primer evento, o sin el que va de más, en la lista y en la exportación; el límite de 366 días o `from` < `to` sin comprobar con cursor; empresas como todo el tenant; truncar a 10 000 filas; y en el CSV, neutralizar solo el inicio de la celda, solo el primer tramo, sin TAB ni CR, o con el `'` al principio de la celda en vez de en el tramo.

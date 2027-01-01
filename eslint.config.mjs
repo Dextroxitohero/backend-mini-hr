@@ -20,6 +20,8 @@ const MONOREPO_BOUNDARY = [
 
 // Dobles de prueba (`testing/`) por alias o ruta relativa; no `@nestjs/testing`.
 const TEST_DOUBLES = '^(@app|\\.{1,2})/(.*/)?testing(/|$)';
+/** La misma expresión en un selector de AST, que no admite `/` dentro. */
+const TEST_DOUBLES_SELECTOR = `/${TEST_DOUBLES.replaceAll('/', '\\u002F')}/`;
 const TEST_DOUBLES_MESSAGE =
   'Los dobles de `testing/` son solo para Jest: impórtalos desde *.spec.ts.';
 
@@ -71,13 +73,15 @@ export default tseslint.config(
           ],
         },
       ],
-      // `no-restricted-imports` no mira `import()`.
+      // `no-restricted-imports` no mira `import()` ni el tipo `import('…').X`.
       'no-restricted-syntax': [
         'error',
-        {
-          selector: `ImportExpression > Literal[value=/${TEST_DOUBLES.replaceAll('/', '\\u002F')}/]`,
-          message: TEST_DOUBLES_MESSAGE,
-        },
+        ...[
+          `ImportExpression > Literal[value=${TEST_DOUBLES_SELECTOR}]`,
+          // Basta el primer tramo: lo que sigue a una variable no se conoce.
+          `ImportExpression > TemplateLiteral > TemplateElement:first-child[value.cooked=${TEST_DOUBLES_SELECTOR}]`,
+          `TSImportType > Literal[value=${TEST_DOUBLES_SELECTOR}]`,
+        ].map((selector) => ({ selector, message: TEST_DOUBLES_MESSAGE })),
       ],
     },
   },

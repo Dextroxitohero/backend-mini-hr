@@ -3,7 +3,12 @@ import type { LoggerService } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { OperationObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
-import { AuditRepository, AuditSink, LogAuditSink } from '@app/audit';
+import {
+  AUDIT_ACTIONS,
+  AuditRepository,
+  AuditSink,
+  LogAuditSink,
+} from '@app/audit';
 import type {
   AuditEvent,
   AuditScope,
@@ -161,6 +166,7 @@ async function start({ persistence }: { persistence: boolean }) {
       text,
       type,
       disposition: res.headers.get('content-disposition'),
+      requestId: res.headers.get('x-request-id'),
     };
   };
   const query = (params: Record<string, string>) => {
@@ -376,6 +382,52 @@ describe('/audit-events (contracts/API.md §13)', () => {
       },
     );
 
+    describe.each<[string, Seed, Seed, () => object]>([
+      ['otro tenant', {}, { tenantId: 'tenant-b' }, () => actor()],
+      ['plataforma desde un tenant', {}, { tenantId: null }, () => actor()],
+      ['un tenant desde plataforma', { tenantId: null }, {}, () => platform()],
+      [
+        'otra empresa',
+        { companyId: 'e-1' },
+        { companyId: 'e-2' },
+        () => restricted('e-1'),
+      ],
+      [
+        'sin empresa',
+        { companyId: 'e-1' },
+        { companyId: null },
+        () => restricted('e-1'),
+      ],
+    ])(
+      'un evento ajeno detrás de propios, si el adaptador no filtra: %s',
+      (_label, own, foreign, who) => {
+        beforeEach(async () => {
+          context = who();
+          store.leak = await store.seed(own, own);
+          // Los propios, solos, sí se entregan.
+          expect((await api.list()).ids).toEqual(['ev-1', 'ev-2']);
+          expect((await api.export()).rows).toHaveLength(2);
+          record.mockClear();
+          store.leak = [...store.leak, ...(await store.seed(foreign))];
+        });
+
+        it('404 en la lista, también si es el que solo anuncia otra página', async () => {
+          for (const limit of ['20', '2']) {
+            const res = await api.list({ limit });
+            expect(res).toMatchObject(NOT_FOUND);
+            expect(res.ids).toBeUndefined();
+          }
+        });
+
+        it('404 en la exportación, sin archivo ni evento', async () => {
+          const res = await api.export();
+          expect(res).toMatchObject({ ...NOT_FOUND, disposition: null });
+          expect(res.type).toContain('application/json');
+          expect(record).not.toHaveBeenCalled();
+        });
+      },
+    );
+
     it('ignora la identidad declarada en cabeceras', async () => {
       await store.seed({ tenantId: 'tenant-b' });
       const headers = {
@@ -401,6 +453,66 @@ describe('/audit-events (contracts/API.md §13)', () => {
         expect(store.scopes).toEqual([]);
       },
     );
+  });
+
+  describe.each(AUDIT_ACTIONS)('matriz de lectura: %s', (action) => {
+    it.each([
+      ['succeeded', undefined],
+      ['denied', 'permission_missing'],
+    ] as const)('%s (reason: %s)', async (outcome, reason) => {
+      const event = {
+        action,
+        resourceType: action.split('.')[0],
+        outcome,
+        reason,
+      } as Seed;
+      const opposite = {
+        ...event,
+        ...(reason
+          ? { outcome: 'succeeded', reason: undefined }
+          : { outcome: 'denied', reason: 'permission_missing' }),
+      } as Seed;
+      await store.seed(
+        { ...event, resourceId: 'r-1', companyId: 'e-1' },
+        { ...event, resourceId: 'r-2', companyId: null },
+        { ...event, resourceId: 'r-3', tenantId: 'tenant-b', companyId: 'e-1' },
+        { ...event, resourceId: 'r-4', tenantId: null },
+        { ...opposite, resourceId: 'r-5', companyId: 'e-1' },
+      );
+      const readers: [object, number[]][] = [
+        [actor(), [2, 1]],
+        [restricted('e-1'), [1]],
+        [restricted('e-2'), []],
+        [platform(), [4]],
+        [actor({ tenantId: 'tenant-b' }), [3]],
+      ];
+      for (const [who, visible] of readers) {
+        context = who;
+        const { ids, body } = await api.list({ action, outcome });
+        expect(ids).toEqual(visible.map((n) => `ev-${n}`));
+        for (const item of body.items!) {
+          expect(item).toMatchObject({ action, outcome });
+          // Exacto: en un éxito no hay `reason`, ni siquiera null.
+          expect((item as { reason?: string }).reason).toBe(reason);
+          expect('reason' in item).toBe(outcome === 'denied');
+        }
+        const csv = await api.export({ action, outcome });
+        expect(csv.rows).toEqual(visible.map((n) => `r-${n}`));
+        for (const line of csv.text.split('\r\n').slice(1, -1)) {
+          const cells = line.split(',');
+          expect([cells[3], cells[9], cells[10]]).toEqual([
+            action,
+            outcome,
+            reason ?? '',
+          ]);
+        }
+        for (const n of [1, 2, 3, 4]) {
+          expect((await api.get(`ev-${n}`)).status).toBe(
+            visible.includes(n) ? 200 : 404,
+          );
+        }
+      }
+    });
   });
 
   describe('filtros y validación', () => {
@@ -582,6 +694,22 @@ describe('/audit-events (contracts/API.md §13)', () => {
       ]);
     });
 
+    it.each<[string, Record<string, string>, string | undefined]>([
+      ['válido', { 'x-request-id': 'req-export' }, 'req-export'],
+      ['ausente', {}, undefined],
+      ['inválido', { 'x-request-id': 'con espacio' }, undefined],
+      ['demasiado largo', { 'x-request-id': 'x'.repeat(129) }, undefined],
+    ])(
+      'X-Request-Id %s: el de la respuesta es el del evento',
+      async (_label, headers, expected) => {
+        const { requestId } = await api.export({}, { headers });
+        expect(requestId).toMatch(/^[\w.-]{1,128}$/);
+        if (expected) expect(requestId).toBe(expected);
+        else expect(Object.values(headers)).not.toContain(requestId);
+        expect(record.mock.calls).toMatchObject([[{ requestId }]]);
+      },
+    );
+
     it('en plataforma, el evento es de plataforma', async () => {
       context = platform();
       await api.export();
@@ -625,6 +753,37 @@ describe('/audit-events (contracts/API.md §13)', () => {
       });
       expect(res.type).toContain('application/json');
       expect(record).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('exportación: límite y ámbito', () => {
+    it('los eventos de otros ámbitos no cuentan para las 10 000 filas', async () => {
+      await store.seed(
+        ...Array<Seed>(10_000).fill({ companyId: 'e-1', at: 1 }),
+        { companyId: null },
+        { tenantId: 'tenant-b', companyId: 'e-1' },
+        { tenantId: null },
+      );
+      context = restricted('e-1');
+      const res = await api.export();
+      expect(res.status).toBe(200);
+      expect(res.text.startsWith('\ufeffoccurredAt,')).toBe(true);
+      expect(res.rows).toHaveLength(10_000);
+
+      // Con todo su tenant ve una más.
+      context = actor();
+      expect(await api.export()).toMatchObject({
+        status: 422,
+        code: 'AUDIT_EXPORT_TOO_LARGE',
+      });
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it('un evento ajeno en la fila 10 001 da 404, no el 422', async () => {
+      const [own, foreign] = await store.seed({}, { tenantId: 'tenant-b' });
+      store.leak = [...Array<AuditEvent>(10_000).fill(own), foreign];
+      expect(await api.export()).toMatchObject(NOT_FOUND);
+      expect(record).not.toHaveBeenCalled();
     });
   });
 

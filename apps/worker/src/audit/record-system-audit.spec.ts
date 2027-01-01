@@ -15,7 +15,7 @@ import type {
   JobContext,
 } from '@app/queue';
 import type { Job } from 'bullmq';
-import { recordSystemAudit } from './record-system-audit';
+import { PLATFORM_SCOPE, recordSystemAudit } from './record-system-audit';
 import type { SystemAuditScope } from './record-system-audit';
 
 /**
@@ -239,7 +239,7 @@ describe('recordSystemAudit: eventos emitidos desde un job', () => {
     } as const;
 
     /** Lo único que se registra de un evento descartado. */
-    const expectSkipped = () => {
+    const expectSkipped = (reason = 'unknown_tenant') => {
       expect(sink.events).toEqual([]);
       expect(
         lines.map((line) => JSON.parse(line) as Record<string, unknown>),
@@ -248,16 +248,77 @@ describe('recordSystemAudit: eventos emitidos desde un job', () => {
           level: 'warn',
           context: 'SystemAudit',
           msg: 'system audit event skipped',
-          reason: 'unknown_tenant',
+          reason,
         }),
       ]);
     };
 
     it('plataforma solo si se pide: tenantId null, sin avisos', () => {
-      recordSystemAudit(sink, { ...attempt, scope: 'platform' });
+      recordSystemAudit(sink, { ...attempt, scope: PLATFORM_SCOPE });
       expect(sink.events).toMatchObject([{ tenantId: null }]);
       expect(sink.events[0]).not.toHaveProperty('scope');
       expect(lines).toEqual([]);
+    });
+
+    it('un tenant que se llama platform no es la plataforma', () => {
+      recordSystemAudit(sink, { ...attempt, scope: { tenantId: 'platform' } });
+      expect(sink.events).toMatchObject([{ tenantId: 'platform' }]);
+      expect(lines).toEqual([]);
+    });
+
+    it('ningún scope que venga de los datos del job es la plataforma', () => {
+      // `job.data` es `any`: compila sin conversión.
+      const data = JSON.parse('{"scope":"platform"}') as { scope: never };
+      recordSystemAudit(sink, { ...attempt, scope: data.scope });
+      expectSkipped();
+      // El propio símbolo se pierde al pasar por la cola.
+      expect(JSON.stringify({ scope: PLATFORM_SCOPE })).toBe('{}');
+      // Ni otro símbolo con el mismo nombre.
+      for (const scope of [Symbol('platform'), Symbol.for('platform')]) {
+        recordSystemAudit(sink, { ...attempt, scope } as never);
+      }
+      expect(sink.events).toEqual([]);
+    });
+
+    it.each<[string, unknown]>([
+      ['ausente', undefined],
+      ['null', null],
+      ['el texto platform', 'platform'],
+      ['un texto con el tenant', TENANT],
+      ['tenantId null', { tenantId: null }],
+      ['tenantId inválido', { tenantId: 'tenant-1\nfalso' }],
+    ])(
+      'scope inválido (%s) en un contexto con tenant: no toma el del contexto',
+      (_name, scope) => {
+        RequestContext.run({ requestId: 'req-1', tenantId: TENANT }, () =>
+          recordSystemAudit(sink, { ...attempt, scope } as never),
+        );
+        expectSkipped();
+        // El tenant de la línea es el del contexto, que pone el logger.
+        expect(JSON.parse(lines[0])).toMatchObject({
+          requestId: 'req-1',
+          tenantId: TENANT,
+        });
+      },
+    );
+
+    it.each<[string, unknown, string]>([
+      ['undefined', undefined, 'invalid_attempt'],
+      ['null', null, 'invalid_attempt'],
+      [
+        'que falla al leerlo',
+        {
+          get scope(): never {
+            throw new Error('valor privado');
+          },
+        },
+        'invalid_attempt',
+      ],
+      ['que no es un objeto', 7, 'unknown_tenant'],
+    ])('attempt %s: no lanza, solo avisa', (_name, broken, reason) => {
+      expect(() => recordSystemAudit(sink, broken as never)).not.toThrow();
+      expectSkipped(reason);
+      expect(lines.join()).not.toContain('valor privado');
     });
 
     // Solo tipos: lo comprueba `npm run typecheck`; aquí no se ejecuta.
@@ -269,8 +330,10 @@ describe('recordSystemAudit: eventos emitidos desde un job', () => {
           { tenantId },
           // @ts-expect-error Tampoco omitido.
           {},
-          // @ts-expect-error Ni `null` en lugar de 'platform'.
+          // @ts-expect-error Ni `null` en lugar de `PLATFORM_SCOPE`.
           null,
+          // @ts-expect-error Ni el texto: JSON sí puede representarlo.
+          'platform',
           // @ts-expect-error Ni el tenant suelto.
           tenantId,
           ...(tenantId === null ? [] : [{ tenantId }]),

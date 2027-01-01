@@ -131,6 +131,40 @@ describe('403 del guard auditado (BE-12-002)', () => {
     },
   );
 
+  // Con una empresa del actor, otros restringidos a ella verían el evento
+  // (12-audit, regla 6): el recurso no se ha leído y no se sabe de quién es.
+  it.each(
+    WRITES.flatMap((write) =>
+      [['empresa-1'], ['empresa-1', 'empresa-2']].map(
+        (companyIds) => [...write, companyIds] as const,
+      ),
+    ),
+  )(
+    '%s %s: un actor restringido a empresas no pone la suya (%s %s %s %j)',
+    async (method, path, action, resourceType, resourceId, companyIds) => {
+      getContext.mockResolvedValue(
+        actor({ companyAccess: { kind: 'restricted', companyIds } }),
+      );
+      expect(await call(method, path)).toEqual(FORBIDDEN);
+      expect(record.mock.calls).toEqual([
+        [
+          {
+            actor: { type: 'user', id: 'usuario-a' },
+            action,
+            resourceType,
+            resourceId,
+            tenantId: 'tenant-a',
+            companyId: null,
+            requestId: 'req-1',
+            outcome: 'denied',
+            reason: 'permission_missing',
+          },
+        ],
+      ]);
+      expect(warned).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(WRITES)(
     '%s %s: desde plataforma, actor platform y tenant null',
     async (method, path, action) => {

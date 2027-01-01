@@ -26,6 +26,23 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+/** Líneas JSON que `run` deja en el log, con el `JsonLogger` de runtime. */
+function auditLines(run: () => void): Record<string, unknown>[] {
+  const lines: string[] = [];
+  const json = new JsonLogger({
+    service: 'api',
+    write: (line) => lines.push(line),
+    now: () => new Date(0),
+  });
+  for (const level of ['log', 'warn'] as const) {
+    jest
+      .spyOn(Logger.prototype, level)
+      .mockImplementation((...args: unknown[]) => json[level](args[0]));
+  }
+  RequestContext.run({ requestId: 'req-1' }, run);
+  return lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
 /** Registra `attempt` y devuelve lo que llegó al sink. */
 function record(attempt: unknown, reason?: unknown): NewAuditEvent[] {
   const sink = { record: jest.fn().mockResolvedValue(undefined) };
@@ -162,6 +179,88 @@ describe('recordAudit: ningún valor sale (regla 2)', () => {
   );
 });
 
+describe.each(AUDIT_ACTIONS)('matriz del registro: %s', (action) => {
+  const resourceType = action.split('.')[0];
+  const attempt = {
+    ...ATTEMPT,
+    action,
+    resourceType,
+    companyId: 'e-1',
+    changes: [
+      { field: 'password', change: 'updated', ...LEAKS },
+      { field: 'curp', change: 'unset', ...LEAKS },
+    ],
+  };
+  const changes = [
+    { field: 'password', change: 'updated' },
+    { field: 'curp', change: 'unset' },
+  ];
+
+  it.each([
+    ['succeeded', undefined],
+    ['denied', 'permission_missing'],
+  ] as const)(
+    '%s (reason: %s): evento, requestId y una línea sin valores',
+    (outcome, reason) => {
+      const expected = {
+        action,
+        resourceType,
+        resourceId: 'r-1',
+        tenantId: 'tenant-a',
+        companyId: 'e-1',
+        requestId: 'req-1',
+        changes,
+        outcome,
+        ...(reason && { reason }),
+      };
+      expect(record(attempt, reason)).toStrictEqual([
+        { ...expected, actor: ATTEMPT.actor },
+      ]);
+
+      const lines = auditLines(() =>
+        recordAudit(new LogAuditSink(), attempt as AuditAttempt, reason),
+      );
+      expect(lines).toEqual([
+        {
+          ...expected,
+          // El del contexto, que pone el logger: el del evento es el mismo.
+          _requestId: 'req-1',
+          time: '1970-01-01T00:00:00.000Z',
+          level: outcome === 'denied' ? 'warn' : 'info',
+          service: 'api',
+          msg: 'audit event',
+          actorType: 'user',
+          actorId: 'usuario-a',
+        },
+      ]);
+      expect(JSON.stringify(lines)).not.toContain(SECRET);
+      expect(logged).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('recordAudit: redacción del log (regla 10)', () => {
+  const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzaW50In0.c2ludGV0aWNv';
+
+  // Un id opaco es texto libre: si es una credencial, el log no la muestra.
+  it.each([
+    ['actor.id', { actor: { type: 'user', id: JWT } }, 'actorId'],
+    ['resourceId', { resourceId: `Bearer ${JWT}` }, 'resourceId'],
+    ['companyId', { companyId: JWT }, 'companyId'],
+    ['tenantId', { tenantId: JWT }, 'tenantId'],
+  ])('%s con forma de credencial sale redactado', (_label, ids, name) => {
+    const [line] = auditLines(() =>
+      recordAudit(new LogAuditSink(), {
+        ...ATTEMPT,
+        ...ids,
+      } as AuditAttempt),
+    );
+    expect(line[name]).toContain('[REDACTED]');
+    expect(JSON.stringify(line)).not.toContain('eyJ');
+    expect(line).toMatchObject({ action: 'role.update', requestId: 'req-1' });
+  });
+});
+
 describe('recordAudit: cambios', () => {
   it.each([
     'permissions',
@@ -235,6 +334,8 @@ describe('recordAudit: datos inválidos', () => {
     ['motivo vacío', {}, '', 'reason'],
     ['motivo null', {}, null, 'reason'],
     ['motivo en texto libre', {}, 'El valor privado', 'reason'],
+    ['motivo en mayúsculas', {}, 'ROLE_IN_USE', 'reason'],
+    ['motivo con una mayúscula', {}, 'role_In_use', 'reason'],
     ['motivo que no es texto', {}, ['role_in_use'], 'reason'],
     ['motivo con salto final', {}, 'role_in_use\n', 'reason'],
     ['motivo seguido de texto', {}, 'role_in_use valor privado', 'reason'],
@@ -294,6 +395,26 @@ describe('recordAudit: datos inválidos', () => {
       null,
     );
     expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  // Cada emoji es un code point y dos unidades UTF-16 (§11.4).
+  it.each<[string, number, (id: string) => object]>([
+    ['actor.id', 128, (id) => ({ actor: { type: 'user', id } })],
+    ['companyId', 128, (companyId) => ({ companyId })],
+    ['resourceId', 257, (resourceId) => ({ resourceId })],
+  ])('%s: hasta %d code points', (field, max, withId) => {
+    const longest = withId('😀'.repeat(max));
+    expect(record({ ...ATTEMPT, ...longest })).toMatchObject([longest]);
+    expect(logged).not.toHaveBeenCalled();
+
+    for (const tooLong of ['😀'.repeat(max + 1), 'x'.repeat(max + 1)]) {
+      expect(record({ ...ATTEMPT, ...withId(tooLong) })).toMatchObject([
+        withId(null as unknown as string),
+      ]);
+      expect(logged).toHaveBeenLastCalledWith(
+        expect.objectContaining({ discarded: [field] }),
+      );
+    }
   });
 
   it('sin intento, o con uno que falla al leerlo, tampoco lanza', () => {

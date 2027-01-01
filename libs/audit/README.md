@@ -47,7 +47,7 @@ Ningún aviso lleva el mensaje del error ni el valor rechazado.
 
 ## Límites de los identificadores
 
-- **`resourceId`, hasta 257 caracteres:** dos ids de 128 y `/` (contracts/API.md §13.2). Los demás ids, hasta 128.
+- **`resourceId`, hasta 257 caracteres:** dos ids de 128 y `/` (contracts/API.md §13.2). Los demás ids, hasta 128. Se cuentan code points (§11.4), no unidades UTF-16: un emoji es uno.
 - **Caracteres que se aceptan (QA L-2, aceptado):** los ids siguen el criterio de `ResourceIdPipe`, que rechaza C0 y DEL. C1, `U+2028` y las marcas bidi pasan: no rompen la línea JSON, aunque pueden alterar cómo se ve en una terminal.
 - **Ids del contexto fuera de límite (QA L-3):** con un `tenantId` de más de 128 caracteres o con caracteres de control, el evento se rechaza. Esos límites se validan al resolver el contexto, en 02-auth y 03-tenants, no aquí.
 - **Contexto inválido:** no se registra un evento con `tenantId = null`, que significa «operación de plataforma». Quien audita deja solo un aviso sin ids, como `recordContextAudit` en 05-rbac.
@@ -55,7 +55,7 @@ Ningún aviso lleva el mensaje del error ni el valor rechazado.
 ## Adaptadores
 
 - `LogAuditSink`: el de runtime hasta que haya persistencia (ADR-009, D-14). Una línea en el log con `actorType`, `actorId` y el resto de campos.
-- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería, y ESLint prohíbe importar `testing/` fuera de `*.spec.ts`.
+- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería, y ESLint prohíbe importar `testing/` fuera de `*.spec.ts`, también con `import()` y con el tipo `import("…").X`.
 
 ## Mutaciones comprobadas (BE-12-001 y BE-12-001-FIX)
 
@@ -70,3 +70,5 @@ Son 39. Cada cambio, aplicado por separado, hace fallar al menos un test de `lib
 - **`LogAuditSink`** (2): escribir el evento entero; no copiar los cambios.
 - **Adaptador en memoria** (4): una empresa ve eventos sin empresa; plataforma ve todo; devolver lo guardado sin copiar; exportarlo en el índice.
 - **05-rbac** (8): actor `platform`; no pasar el motivo; registrar un evento con un contexto inválido; y en su aviso: añadir un id del contexto, omitir el motivo, omitir el `requestId`, no validarlo, o propagar un fallo del log.
+
+**BE-12-009** añade 9: ids medidos en UTF-16 o solo con el tope previo al recuento; `reason` sin distinguir mayúsculas; evento sin `requestId`; denegación en nivel `info`; credenciales sin redactar en la línea de `LogAuditSink`; `companyId` del actor en el `403` del guard y en las preferencias; y `reason: null` en los éxitos. Los tests recorren todo el catálogo de acciones con sus dos resultados: una acción nueva entra sola en la matriz.

@@ -28,11 +28,12 @@ const BOM = '\ufeff';
 
 /**
  * Una hoja de cálculo ejecutaría como fórmula lo que empieza así: lleva `'`
- * delante. Después se entrecomilla si hace falta (RFC 4180).
+ * delante. También cada tramo tras `;`: una con ese separador de listas parte ahí
+ * la celda. Después se entrecomilla si hace falta (RFC 4180).
  */
 function toCell(value: string | null | undefined): string {
   const text = value ?? '';
-  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  const safe = text.replace(/(^|;)(?=[=+\-@\t\r])/g, "$1'");
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
