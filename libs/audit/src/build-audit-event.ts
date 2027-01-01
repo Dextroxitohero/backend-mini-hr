@@ -1,7 +1,8 @@
-import { hasControlCharacter, isValidRequestId } from '@app/common';
+import { isValidRequestId } from '@app/common';
 import { isAuditAction, isAuditResourceType } from './audit-catalog';
 import { copyAuditChanges } from './audit-change';
 import { AUDIT_ACTOR_TYPES } from './audit-event';
+import { isAuditId, isAuditResourceId } from './audit-id';
 import type {
   AuditActorType,
   AuditAttempt,
@@ -23,22 +24,7 @@ export class AuditEventError extends Error {
 export type DiscardedAuditField =
   'actor.id' | 'resourceId' | 'companyId' | 'changes';
 
-const MAX_ID_LENGTH = 128;
-/**
- * Un recurso compuesto son dos ids de 128 y la barra, `<membershipId>/<roleId>`:
- * 257, el mismo límite que el filtro `resourceId` de contracts/API.md §13.2.
- */
-const MAX_RESOURCE_ID_LENGTH = 2 * MAX_ID_LENGTH + 1;
 const REASON_FORMAT = /^[a-z][a-z0-9_]{0,63}$/;
-
-const isOpaqueId = (
-  value: unknown,
-  maxLength = MAX_ID_LENGTH,
-): value is string =>
-  typeof value === 'string' &&
-  value !== '' &&
-  value.length <= maxLength &&
-  !hasControlCharacter(value);
 
 const isActorType = (value: unknown): value is AuditActorType =>
   (AUDIT_ACTOR_TYPES as readonly unknown[]).includes(value);
@@ -64,7 +50,7 @@ export function buildAuditEvent(
   if (!isAuditResourceType(resourceType)) {
     throw new AuditEventError('resourceType');
   }
-  if (tenantId !== null && !isOpaqueId(tenantId)) {
+  if (tenantId !== null && !isAuditId(tenantId)) {
     throw new AuditEventError('tenantId');
   }
   // `undefined` es lo único que significa «completado»: un motivo vacío no
@@ -80,9 +66,9 @@ export function buildAuditEvent(
   const idOrNull = (
     value: unknown,
     field: DiscardedAuditField,
-    maxLength?: number,
+    isValid = isAuditId,
   ): string | null => {
-    if (isOpaqueId(value, maxLength)) return value;
+    if (isValid(value)) return value;
     if (value !== null) discarded.push(field);
     return null;
   };
@@ -93,7 +79,7 @@ export function buildAuditEvent(
     actor: { type: actorType, id: idOrNull(actor.id, 'actor.id') },
     action,
     resourceType,
-    resourceId: idOrNull(resourceId, 'resourceId', MAX_RESOURCE_ID_LENGTH),
+    resourceId: idOrNull(resourceId, 'resourceId', isAuditResourceId),
     tenantId,
     ...(companyId !== undefined && {
       companyId: idOrNull(companyId, 'companyId'),

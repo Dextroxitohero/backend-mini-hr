@@ -46,6 +46,15 @@ export abstract class AuditRepository {
   abstract append(event: NewAuditEvent): Promise<AuditEvent>;
 
   /**
+   * El evento con ese id, o `null` si no existe o está fuera del ámbito: quien
+   * consulta no puede distinguirlos. No aplica ningún rango de fechas.
+   */
+  abstract findById(
+    scope: AuditScope,
+    eventId: string,
+  ): Promise<AuditEvent | null>;
+
+  /**
    * Como mucho `limit` eventos del ámbito posteriores a `after`, ordenados por
    * `occurredAt` y, si empatan, por `id`; `descending` invierte los dos. Las
    * fechas tienen precisión de milisegundos: con más, el cursor saltaría o

@@ -7,8 +7,8 @@ Evento de auditoría común (12-audit, BE-12-001): quién hizo qué, sobre qué 
 - **Nunca valores.** `changes` lleva el nombre del campo y el tipo de cambio (`set`, `unset`, `updated`, `added`, `removed`). El nombre lo escribe el código: uno que venga del cliente podría contener un dato. El formato rechaza espacios, `@`, cifras al principio y mayúscula inicial, pero no puede distinguir todo valor de un nombre.
 - **Catálogo cerrado.** `AuditAction` y `AuditResourceType` solo se amplían en `audit-catalog.ts`, con la forma `<recurso>.<verbo>` en presente.
 - **No cambia la operación.** `recordAudit` no espera ni lanza.
-- **Solo añadir.** `AuditRepository` tiene `append` y `search`; no hay `update` ni `delete`.
-- **Ámbito explícito.** `search` exige un `AuditScope`: un tenant, unas empresas de un tenant, o plataforma (`tenantId = null`). No existe «todos los eventos».
+- **Solo añadir.** `AuditRepository` tiene `append`, `findById` y `search`; no hay `update` ni `delete`.
+- **Ámbito explícito.** `findById` y `search` exigen un `AuditScope`: un tenant, unas empresas de un tenant, o plataforma (`tenantId = null`). No existe «todos los eventos».
 
 ## Emitir un evento desde un módulo nuevo
 

@@ -45,7 +45,7 @@ export const RBAC_PERMISSIONS: readonly PermissionDefinition[] = [
   {
     key: 'audit:read',
     scope: 'tenant',
-    description: 'Ver los eventos de auditoría del tenant',
+    description: 'Ver bitácora de auditoría',
   },
   {
     key: 'platform-roles:read',

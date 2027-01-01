@@ -13,7 +13,7 @@ export {
   MAX_AUDIT_FIELD_LENGTH,
 } from './audit-change';
 export type { AuditChange, AuditChangeKind } from './audit-change';
-export { AUDIT_ACTOR_TYPES } from './audit-event';
+export { AUDIT_ACTOR_TYPES, AUDIT_OUTCOMES } from './audit-event';
 export type {
   AuditActor,
   AuditActorType,
@@ -24,6 +24,7 @@ export type {
   NewAuditEvent,
   SucceededOutcome,
 } from './audit-event';
+export { isAuditId, isAuditResourceId } from './audit-id';
 export { AuditRepository } from './audit.repository';
 export type {
   AuditPosition,

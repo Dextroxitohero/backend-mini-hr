@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import type { ApiConfig } from '@app/config';
 import { HealthModule } from './health';
+import { AUDIT_PERMISSIONS, AuditModule } from './modules/audit';
 import {
   EmailWebhookModule,
   NOTIFICATIONS_PERMISSIONS,
@@ -37,12 +38,16 @@ export class ApiModule {
         }),
         // Catálogo de permisos, GET /api/v1/permissions (BE-05-002) y guard
         // global de permisos para todas las rutas (BE-05-003).
-        RbacModule.forRoot({ permissions: [NOTIFICATIONS_PERMISSIONS] }),
+        RbacModule.forRoot({
+          permissions: [NOTIFICATIONS_PERMISSIONS, AUDIT_PERMISSIONS],
+        }),
         // Preferencias de notificación propias (BE-07-006) y registro de
         // mensajes (BE-07-004).
         NotificationsModule,
         // POST /webhooks/email-provider: avisos de entrega (BE-07-005).
         EmailWebhookModule.forRoot({ secret: config.EMAIL_WEBHOOK_SECRET }),
+        // Búsqueda y exportación de la auditoría (BE-12-006).
+        AuditModule,
       ],
     };
   }

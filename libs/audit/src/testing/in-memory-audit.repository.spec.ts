@@ -84,21 +84,23 @@ describe('InMemoryAuditRepository: solo añadir', () => {
     );
   });
 
-  it('no ofrece más que append y search', () => {
+  it('no ofrece más que append, findById y search', () => {
     const methods = (type: { prototype: object }) =>
       Object.getOwnPropertyNames(type.prototype).sort();
     expect(methods(InMemoryAuditRepository)).toEqual([
       'append',
       'constructor',
+      'findById',
       'search',
     ]);
     expect(Object.keys(new InMemoryAuditRepository())).not.toContain('events');
     // Falla el typecheck si el puerto gana otro método.
     const port: Record<keyof AuditRepository, true> = {
       append: true,
+      findById: true,
       search: true,
     };
-    expect(Object.keys(port)).toHaveLength(2);
+    expect(Object.keys(port)).toHaveLength(3);
   });
 
   it('cambiar lo recibido o lo devuelto no cambia lo guardado', async () => {
@@ -147,8 +149,15 @@ describe('InMemoryAuditRepository: ámbito (regla 6)', () => {
     ],
     ['plataforma: ningún evento de tenant', { kind: 'platform' }, ['ev-5']],
   ])('%s', async (_label, scope, expected) => {
-    const { ids } = await seed(...EVENTS);
+    const { ids, repository } = await seed(...EVENTS);
     expect(await ids(scope)).toEqual(expected);
+    // `findById` alcanza exactamente los mismos.
+    const found: string[] = [];
+    for (const id of ['ev-1', 'ev-2', 'ev-3', 'ev-4', 'ev-5', 'ev-6']) {
+      const event = await repository.findById(scope, id);
+      if (event) found.push(event.id);
+    }
+    expect(found).toEqual(expected);
   });
 
   it.each<[string, unknown]>([
@@ -159,6 +168,9 @@ describe('InMemoryAuditRepository: ámbito (regla 6)', () => {
   ])('un ámbito inválido es un error: %s', async (_label, scope) => {
     const { repository } = await seed(...EVENTS);
     expect(() => repository.search(scope as AuditScope, QUERY)).toThrow(
+      TypeError,
+    );
+    expect(() => repository.findById(scope as AuditScope, 'ev-1')).toThrow(
       TypeError,
     );
   });

@@ -281,6 +281,9 @@ describe('ApiModule', () => {
           'GET /api/v1/notifications/messages',
           'GET /api/v1/notifications/messages/:messageId',
           'POST /api/v1/notifications/messages/:messageId/retry',
+          'GET /api/v1/audit-events',
+          'GET /api/v1/audit-events/export',
+          'GET /api/v1/audit-events/:eventId',
         ]);
       });
 

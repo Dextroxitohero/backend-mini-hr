@@ -44,6 +44,11 @@ export interface SucceededOutcome {
 
 export type AuditOutcome = (DeniedOutcome | SucceededOutcome)['outcome'];
 
+export const AUDIT_OUTCOMES = Object.freeze([
+  'succeeded',
+  'denied',
+] as const satisfies readonly AuditOutcome[]);
+
 /** Evento por registrar. El adaptador que lo guarda pone el id y la fecha. */
 export type NewAuditEvent = AuditAttempt & {
   /** `X-Request-Id` (contracts/API.md §4). */

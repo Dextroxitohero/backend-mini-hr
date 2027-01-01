@@ -3,10 +3,13 @@
  * estas listas: nunca con texto libre ni desde la configuración.
  */
 
-/** Tipos de recurso auditables. */
+/** Tipos de recurso auditables (contracts/API.md §13.1). */
 export const AUDIT_RESOURCE_TYPES = Object.freeze([
   'role',
   'role-assignment',
+  'notification-message',
+  'notification-preference',
+  'audit-export',
 ] as const);
 
 export type AuditResourceType = (typeof AUDIT_RESOURCE_TYPES)[number];
@@ -19,6 +22,9 @@ export const AUDIT_ACTIONS = Object.freeze([
   'role.permissions.update',
   'role-assignment.create',
   'role-assignment.delete',
+  'notification-message.retry',
+  'notification-preference.update',
+  'audit-export.create',
 ] as const);
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

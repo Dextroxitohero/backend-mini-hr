@@ -382,7 +382,7 @@ describe('recordAudit: fallos del sink (regla 4)', () => {
 });
 
 describe('catálogo cerrado (regla 3)', () => {
-  it('son exactamente las acciones y los recursos de 05-rbac', () => {
+  it('son exactamente las acciones y los recursos de contracts/API.md §13.1', () => {
     expect(AUDIT_ACTIONS).toEqual([
       'role.create',
       'role.update',
@@ -390,15 +390,24 @@ describe('catálogo cerrado (regla 3)', () => {
       'role.permissions.update',
       'role-assignment.create',
       'role-assignment.delete',
+      'notification-message.retry',
+      'notification-preference.update',
+      'audit-export.create',
     ]);
-    expect(AUDIT_RESOURCE_TYPES).toEqual(['role', 'role-assignment']);
+    expect(AUDIT_RESOURCE_TYPES).toEqual([
+      'role',
+      'role-assignment',
+      'notification-message',
+      'notification-preference',
+      'audit-export',
+    ]);
   });
 
   it('cada acción es <recurso>.<verbo> y no se puede ampliar en ejecución', () => {
     for (const action of AUDIT_ACTIONS) {
       const [resource, ...rest] = action.split('.');
       expect(AUDIT_RESOURCE_TYPES).toContain(resource);
-      expect(['create', 'update', 'delete']).toContain(rest.at(-1));
+      expect(['create', 'update', 'delete', 'retry']).toContain(rest.at(-1));
     }
     for (const list of [AUDIT_ACTIONS, AUDIT_RESOURCE_TYPES]) {
       expect(() => (list as unknown as string[]).push('x.create')).toThrow(

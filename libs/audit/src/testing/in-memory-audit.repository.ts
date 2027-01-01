@@ -45,6 +45,14 @@ export class InMemoryAuditRepository extends AuditRepository {
     return Promise.resolve(snapshot(stored));
   }
 
+  findById(scope: AuditScope, eventId: string): Promise<AuditEvent | null> {
+    const inScope = scopeFilter(scope);
+    const found = this.#events.find(
+      (event) => event.id === eventId && inScope(event),
+    );
+    return Promise.resolve(found ? snapshot(found) : null);
+  }
+
   search(
     scope: AuditScope,
     query: AuditSearchQuery,

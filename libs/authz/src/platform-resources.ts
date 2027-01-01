@@ -4,10 +4,14 @@ import { isMedicalResource } from './sensitive-resources';
  * Lista cerrada de recursos de plataforma. Añadir uno exige revisar la regla 3
  * (ADR-008, spec 05-rbac): la plataforma no accede a expedientes médicos ni a
  * datos sensibles de los tenants.
+ *
+ * `platform-audit` solo alcanza eventos con `tenantId = null`, nunca los de un
+ * tenant (12-audit, regla 6; contracts/API.md §13.4).
  */
 export const PLATFORM_RESOURCES: readonly string[] = Object.freeze([
   'platform-roles',
   'platform-permissions',
+  'platform-audit',
 ]);
 
 /**

@@ -1,0 +1,100 @@
+import type { AuditEvent } from '@app/audit';
+import { toAuditCsv } from './audit-csv';
+
+const HEADER =
+  'occurredAt,actorType,actorId,action,resourceType,resourceId,tenantId,companyId,requestId,outcome,reason,changes';
+
+const EVENT: AuditEvent = {
+  id: 'ev-1',
+  occurredAt: new Date('2027-01-01T18:30:00.000Z'),
+  actor: { type: 'user', id: 'usuario-a' },
+  action: 'role.permissions.update',
+  resourceType: 'role',
+  resourceId: 'r-1',
+  tenantId: 'tenant-a',
+  companyId: 'e-1',
+  requestId: 'req-1',
+  outcome: 'denied',
+  reason: 'permission_not_held',
+  changes: [
+    { field: 'permissions', change: 'added' },
+    { field: 'name', change: 'updated' },
+  ],
+};
+
+/** Celda `resourceId`, tal como sale en el archivo. */
+const cell = (resourceId: string) => {
+  const line = toAuditCsv([{ ...EVENT, resourceId }]).slice(
+    `\ufeff${HEADER}\r\n`.length,
+  );
+  const start =
+    '2027-01-01T18:30:00.000Z,user,usuario-a,role.permissions.update,role,';
+  const end =
+    ',tenant-a,e-1,req-1,denied,permission_not_held,permissions:added;name:updated\r\n';
+  expect(line.startsWith(start) && line.endsWith(end)).toBe(true);
+  return line.slice(start.length, -end.length);
+};
+
+describe('CSV de auditoría (contracts/API.md §13.2)', () => {
+  it('sin eventos: BOM y cabecera', () => {
+    expect(toAuditCsv([])).toBe(`\ufeff${HEADER}\r\n`);
+  });
+
+  it('una línea por evento, sin su id y con los nulos vacíos', () => {
+    const empty: AuditEvent = {
+      ...EVENT,
+      actor: { type: 'system', id: null },
+      resourceId: null,
+      tenantId: null,
+      companyId: null,
+      requestId: null,
+      outcome: 'succeeded',
+      reason: undefined,
+      changes: [],
+    };
+    expect(toAuditCsv([EVENT, empty])).toBe(
+      `\ufeff${HEADER}\r\n` +
+        '2027-01-01T18:30:00.000Z,user,usuario-a,role.permissions.update,role,r-1,tenant-a,e-1,req-1,denied,permission_not_held,permissions:added;name:updated\r\n' +
+        '2027-01-01T18:30:00.000Z,system,,role.permissions.update,role,,,,,succeeded,,\r\n',
+    );
+  });
+
+  it.each(['=', '+', '-', '@', '\t', '\r'])(
+    'neutraliza una celda que empieza por %j',
+    (start) => {
+      const expected = `'${start}1`;
+      expect(cell(`${start}1`)).toBe(
+        start === '\r' ? `"${expected}"` : expected,
+      );
+      // En medio no es una fórmula.
+      expect(cell(`a${start}1`)).not.toContain("'");
+    },
+  );
+
+  it('entrecomilla después de neutralizar', () => {
+    expect(cell('=HYPERLINK("http://x","y")')).toBe(
+      `"'=HYPERLINK(""http://x"",""y"")"`,
+    );
+    expect(cell('a,b')).toBe('"a,b"');
+    expect(cell('a"b')).toBe('"a""b"');
+    expect(cell('a\nb')).toBe('"a\nb"');
+  });
+
+  it('neutraliza todas las columnas de texto', () => {
+    const bad = '=1';
+    const csv = toAuditCsv([
+      {
+        ...EVENT,
+        actor: { type: 'user', id: bad },
+        resourceId: bad,
+        tenantId: bad,
+        companyId: bad,
+        requestId: bad,
+        reason: bad,
+        changes: [{ field: bad, change: 'set' }],
+      },
+    ]);
+    expect(csv.match(/(^|,)'=1/gm)).toHaveLength(7);
+    expect(csv).not.toMatch(/(^|,)"?=/m);
+  });
+});

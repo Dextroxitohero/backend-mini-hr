@@ -207,6 +207,7 @@ describe('Catálogo de permisos (BE-05-002)', () => {
       expect(PLATFORM_RESOURCES).toEqual([
         'platform-roles',
         'platform-permissions',
+        'platform-audit',
       ]);
       expect(Object.isFrozen(PLATFORM_RESOURCES)).toBe(true);
       expect(PLATFORM_RESOURCES.filter(isMedicalResource)).toEqual([]);
