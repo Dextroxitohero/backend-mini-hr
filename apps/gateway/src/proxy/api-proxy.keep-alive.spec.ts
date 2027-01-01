@@ -19,7 +19,14 @@ const testLogger: LoggerService = {
 const MAX_BODY_BYTES = 1024 * 1024;
 const BODY_BYTES = 900 * 1024;
 const FIRST_PART_BYTES = 64 * 1024;
-const PROXY_TIMEOUT_MS = 300;
+
+// Cliente, Gateway y API comparten proceso: si la máquina va cargada, su bucle de
+// eventos se para (con 1 CPU, más de 500 ms) y el proxy lo ve como inactividad de
+// la API. Solo las pruebas que miden esa inactividad usan el límite corto, que es
+// el mínimo que admite la configuración; las demás, el de producción.
+const PROXY_TIMEOUT_MS = 15_000;
+const STALL_TIMEOUT_MS = 1_000;
+jest.setTimeout(15_000);
 
 interface Reply {
   status: number;
@@ -174,7 +181,10 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
 
   async function start(
     onPost: RequestListener,
-    nodeEnv: 'test' | 'production' = 'test',
+    {
+      nodeEnv = 'test',
+      timeoutMs = PROXY_TIMEOUT_MS,
+    }: { nodeEnv?: 'test' | 'production'; timeoutMs?: number } = {},
   ): Promise<void> {
     logError.mockClear();
     upstream = createServer((req, res) => {
@@ -192,7 +202,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       NODE_ENV: nodeEnv,
       API_INTERNAL_URL: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
       GATEWAY_READINESS_TIMEOUT_MS: 500,
-      GATEWAY_PROXY_TIMEOUT_MS: PROXY_TIMEOUT_MS,
+      GATEWAY_PROXY_TIMEOUT_MS: timeoutMs,
       GATEWAY_MAX_BODY_BYTES: MAX_BODY_BYTES,
       GATEWAY_TRUSTED_PROXY_HOPS: 0,
       GATEWAY_WEBHOOK_RATE_LIMIT: 600,
@@ -218,9 +228,9 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
     await new Promise((resolve) => upstream.close(resolve));
   });
 
-  it.each<[string, number, RequestListener]>([
-    ['corta la conexión', 502, (req) => req.socket.destroy()],
-    ['no responde (timeout)', 502, (req) => req.pause()],
+  it.each<[string, number, RequestListener, number]>([
+    ['corta la conexión', 502, (req) => req.socket.destroy(), PROXY_TIMEOUT_MS],
+    ['no responde (timeout)', 502, (req) => req.pause(), STALL_TIMEOUT_MS],
     [
       'responde 304',
       502,
@@ -228,6 +238,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
         res.writeHead(304);
         res.end();
       },
+      PROXY_TIMEOUT_MS,
     ],
     [
       'responde 401 sin leer todo el cuerpo y cierra',
@@ -242,11 +253,12 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
           res.end('no');
         });
       },
+      PROXY_TIMEOUT_MS,
     ],
   ])(
     'la API interna %s: el cliente recibe %i y la conexión sigue útil',
-    async (_label, status, onPost) => {
-      await start(onPost);
+    async (_label, status, onPost, timeoutMs) => {
+      await start(onPost, { timeoutMs });
       client.write(post(`Content-Length: ${BODY_BYTES}`));
       client.write(Buffer.alloc(FIRST_PART_BYTES, 'x'));
 
@@ -419,6 +431,8 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
 
   describe('la API interna se estanca con la respuesta a medias', () => {
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const startStall = (onPost: RequestListener) =>
+      start(onPost, { timeoutMs: STALL_TIMEOUT_MS });
     const LARGE_BYTES = 32 * 1024 * 1024;
 
     /** Envía `sent` bytes de los `declared` y se detiene. */
@@ -436,7 +450,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       const upstreamClosed = new Promise<undefined>((resolve) => {
         released = () => resolve(undefined);
       });
-      await start(
+      await startStall(
         stallAfter(7, 1000, () => {
           released();
           return undefined;
@@ -464,7 +478,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
 
     it('una respuesta lenta pero activa no se corta', async () => {
       const parts = 8;
-      await start((req, res) => {
+      await startStall((req, res) => {
         req.resume();
         res.writeHead(200, { 'content-length': parts });
         let sent = 0;
@@ -474,7 +488,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
             clearInterval(timer);
             res.end();
           }
-        }, PROXY_TIMEOUT_MS / 4);
+        }, STALL_TIMEOUT_MS / 4);
       });
       client.write(post('Content-Length: 0'));
       expect(await client.next()).toMatchObject({
@@ -485,24 +499,24 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
     });
 
     it('un cliente que tarda en leer no cuenta como inactividad de la API', async () => {
-      await start((req, res) => {
+      await startStall((req, res) => {
         req.resume();
         res.writeHead(200, { 'content-length': LARGE_BYTES });
         res.end(Buffer.alloc(LARGE_BYTES, 'p'));
       });
       client.pause();
       client.write(post('Content-Length: 0'));
-      await wait(PROXY_TIMEOUT_MS * 3);
+      await wait(STALL_TIMEOUT_MS * 2);
       expect(logError).not.toHaveBeenCalled();
       client.resume();
       expect((await client.next()).body).toHaveLength(LARGE_BYTES);
     });
 
     it('si el cliente se pone al día y la API sigue estancada, corta', async () => {
-      await start(stallAfter(LARGE_BYTES, LARGE_BYTES + 1));
+      await startStall(stallAfter(LARGE_BYTES, LARGE_BYTES + 1));
       client.pause();
       client.write(post('Content-Length: 0'));
-      await wait(PROXY_TIMEOUT_MS * 3);
+      await wait(STALL_TIMEOUT_MS * 2);
       expect(logError).not.toHaveBeenCalled();
       client.resume();
       expect((await client.untilClosed()).length).toBeGreaterThan(LARGE_BYTES);
@@ -518,7 +532,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       ['/api/v1/openapi.json', 404, 'production'],
     ];
     const start502 = (nodeEnv: 'test' | 'production') =>
-      start((req) => req.socket.destroy(), nodeEnv);
+      start((req) => req.socket.destroy(), { nodeEnv });
 
     it.each(LOCAL)(
       'POST %s: un cuerpo dentro del límite deja la conexión útil',

@@ -24,14 +24,14 @@ const START = `(?:(?<![a-z0-9])|(?<=${pct('[0-9a-f]{2}')}|\\\\[nrt]|\\\\u[0-9a-f
 const word = (literal: string) => `${literal}(?<=${START}${literal})`;
 
 // Entre el esquema y la credencial: espacios, `+`, `:`, `=`, comillas (también
-// escapadas) y sus formas `%XX`.
-const SCHEME_SEPARATOR = `(?:[\\s:=+"'\\\\]|${pct('20|09|0A|0D|22|27|2B|3A|3D')})+`;
+// escapadas), lo que abre un paréntesis (`Bearer [x]`) y sus formas `%XX`.
+const SCHEME_SEPARATOR = `(?:[\\s:=+"'\\\\[({<]|${pct('20|09|0A|0D|22|27|2B|3A|3D')})+`;
 
 // `Bearer <token>`, también `Bearer%20x`, `Bearer: x`, `Bearer \"x\"` y
 // `bearer token: x`. Ante la duda se redacta: `bearer ausente` pierde una
-// palabra, pero ningún token se escapa.
+// palabra, pero ningún token se escapa. Lo ya redactado no se repite.
 const BEARER = new RegExp(
-  `(${word('bearer')}${SCHEME_SEPARATOR}(?:tokens?${SCHEME_SEPARATOR})?)[^\\s"',;<>(){}[\\]\\\\]+`,
+  `(${word('bearer')}${SCHEME_SEPARATOR}(?:tokens?${SCHEME_SEPARATOR})?)(?!REDACTED\\])[^\\s"',;<>(){}[\\]\\\\]+`,
   'gi',
 );
 
@@ -55,18 +55,42 @@ const SVIX_SIGNATURE = new RegExp(
 // Clave sensible en un texto: `password`, `REDIS_PASSWORD`, `token_hash`,
 // `svix-id`. Consume su palabra entera, así que `tokentoken...` se recorre una
 // sola vez. El punto no forma parte de la palabra: `token.service.js:12:5` es
-// una posición del stack.
-const KEY =
-  /(?:pass(?:word|wd|phrase|code)|pwd|contrase(?:ñ|n\u0303?)a|secret|token|credential|(?:api|access|private|signing|encryption)[-_. ]?key|svix[-_][a-z])[\w-]*/gi;
-// Entre clave y valor: `=`, `: `, `":`, `\":`, `=>`, `%3D`.
+// una posición del stack. `authorization` va aparte: su valor lleva un esquema, y
+// `AuthorizationGuard: x` es el nombre de una clase.
+const ENCODED_ENYE = `${pct('C3')}${pct('B1')}|n${pct('CC')}${pct('83')}|${pct('F1')}|\\\\u00f1`;
+const KEY = new RegExp(
+  `(?:(authorization)(?=(?:[-_]?header)?(?![\\w-]))|pass(?:word|wd|phrase|code)|pwd|contrase(?:ñ|ni|n\u0303?|${ENCODED_ENYE})a|secret|token|credential|` +
+    `(?:api|access|private|signing|encryption)(?:[-_. +]|${pct('20|2D|2E|5F')})?key|svix(?:[-_]|${pct('2D|5F')})[a-z])[\\w-]*`,
+  'gi',
+);
+const KEY_QUOTE = `(?:\\\\*["']|${pct('22|27')})`;
+const BLANKS = '(?:[^\\S\\n]|%20)*';
+// Resto de una clave compuesta: `password.value`, `password[]`, `user[password]`,
+// `token%5Fhash`. Acotado: en `token.token.token` cada clave mira cuatro tramos.
+const KEY_PATH = `(?:\\[["']?[\\w-]*["']?\\]|\\]|${pct('5B')}[\\w-]*${pct('5D')}|${pct('5D')}|(?:\\.|${pct('2D|2E|5F')})[\\w-]+){1,4}`;
+// Entre clave y valor: `=`, `: `, `":`, `\":`, `=>`, `%3D`. Una clave compuesta sin
+// comillas solo cuenta con `=`: `[TokenService]: x` y `token.js:12` no son claves.
 const KEY_SEPARATOR = new RegExp(
-  `(?:\\\\*["']|${pct('22|27')})?(?:[^\\S\\n]|%20)*(?:[:=]>?|${pct('3A|3D')})(?:[^\\S\\n]|%20)*`,
+  `(?:${KEY_PATH}(?=${KEY_QUOTE}|${BLANKS}(?:=|${pct('3D')})))?` +
+    `${KEY_QUOTE}?${BLANKS}(?:[:=]>?|${pct('3A|3D')})${BLANKS}`,
   'iy',
 );
-// Entre comillas, hasta su cierre (o el final); un objeto o arreglo, hasta su
-// primer cierre; si no, hasta un espacio, comilla, `&`, `,` o `;`.
-const KEY_VALUE =
-  /(\\*["'])[\s\S]*?(?:(?<!\\)\1|$)|[{[][^}\]]*[}\]]?[^\s"'&,;]*|[^\s"'&,;]+/y;
+// Valor sin comillas: hasta un espacio, comilla, `&`, `,` o `;`.
+const BARE = `[^\\s"'&,;]`;
+const BARE_VALUE = new RegExp(`${BARE}*`, 'y');
+
+// `Authorization: <valor>` o `<esquema> <valor>`. Con parámetros (`Digest a="x",
+// b="y"`, `AWS4-HMAC-SHA256 Credential=x, Signature=y`), todos ellos.
+const AUTH_PARAM = `[\\w-]+=(?:\\\\*"[^"\\n]*"?|${BARE}*)`;
+const AUTH_VALUE = new RegExp(
+  `${BARE}+(?:[ \\t]+(?:${AUTH_PARAM}(?:[ \\t]*,[ \\t]*${AUTH_PARAM})*|\\\\*(?:"[^"\\n]*"?|'[^'\\n]*'?)|${BARE}+))?`,
+  'y',
+);
+// `Bearer` y `Basic` ya redactados: se conserva el nombre del esquema.
+const AUTH_DONE = new RegExp(
+  `(?:bearer|basic)${SCHEME_SEPARATOR}(?:tokens?${SCHEME_SEPARATOR})?\\[REDACTED\\]`,
+  'iy',
+);
 
 const QUOTE = /\\*["']/y;
 
@@ -120,22 +144,92 @@ function redactBasic(match: string, scheme: string, value: string): string {
   return plain ? match : scheme + REDACTED;
 }
 
+/**
+ * Final del texto entre comillas que empieza en `start` (o el del texto, si no se
+ * cierra). Las comillas pueden ir escapadas (`\"x\"`): las cierra una con las
+ * mismas barras, sin contar las parejas que son barras del contenido.
+ */
+function stringEnd(text: string, start: number): number {
+  let open = start;
+  while (text[open] === '\\') open += 1;
+  const escapes = open - start;
+  let from = open + 1;
+  for (;;) {
+    const at = text.indexOf(text[open], from);
+    if (at === -1) return text.length;
+    let first = at;
+    while (first > from && text[first - 1] === '\\') first -= 1;
+    if ((at - first) % (2 * (escapes + 1)) === escapes) return at + 1;
+    from = at + 1;
+  }
+}
+
+/**
+ * Final del objeto o arreglo que empieza en `start` (o el del texto, si no se
+ * cierra). Cuenta niveles y salta los textos entre comillas; recorre cada
+ * carácter una vez.
+ */
+function nestedEnd(text: string, start: number): number {
+  let depth = 0;
+  let escapes = 0;
+  let at = start;
+  while (at < text.length) {
+    const char = text[at];
+    if (char === '\\') {
+      escapes += 1;
+      at += 1;
+      continue;
+    }
+    // El apóstrofo de `it's` no abre un texto.
+    const opens =
+      char === '"' ||
+      ((char === "'" || char === '`') &&
+        !/\w/.test(text.charAt(at - escapes - 1)));
+    if (opens) {
+      at = stringEnd(text, at - escapes);
+    } else {
+      at += 1;
+      if (char === '{' || char === '[') depth += 1;
+      if (char === '}' || char === ']') depth -= 1;
+      if (depth === 0) return at;
+    }
+    escapes = 0;
+  }
+  return text.length;
+}
+
+/** Final del valor que empieza en `start`; `start` si no hay valor. */
+function valueEnd(text: string, start: number, isAuth: boolean): number {
+  QUOTE.lastIndex = start;
+  if (QUOTE.test(text)) return stringEnd(text, start);
+  const nested = text[start] === '{' || text[start] === '[';
+  if (isAuth && !nested) {
+    AUTH_DONE.lastIndex = start;
+    if (AUTH_DONE.test(text)) return start;
+    AUTH_VALUE.lastIndex = start;
+    return AUTH_VALUE.test(text) ? AUTH_VALUE.lastIndex : start;
+  }
+  BARE_VALUE.lastIndex = nested ? nestedEnd(text, start) : start;
+  BARE_VALUE.test(text);
+  return BARE_VALUE.lastIndex;
+}
+
 /** `password=x`, `"token":"x"`, `\"secret\":\"x y\"`, `svix-id: msg_x`. */
 function redactKeyValues(text: string): string {
   let out = '';
   let copied = 0;
   KEY.lastIndex = 0;
-  // `test` y no `replace`: la mayoría de las claves no llevan valor detrás.
-  while (KEY.test(text)) {
+  // `exec` y no `replace`: la mayoría de las claves no llevan valor detrás.
+  for (let key = KEY.exec(text); key !== null; key = KEY.exec(text)) {
     KEY_SEPARATOR.lastIndex = KEY.lastIndex;
     if (!KEY_SEPARATOR.test(text)) continue;
     const start = KEY_SEPARATOR.lastIndex;
-    KEY_VALUE.lastIndex = start;
-    if (!KEY_VALUE.test(text)) continue;
+    const end = valueEnd(text, start, key[1] !== undefined);
+    if (end === start) continue;
     QUOTE.lastIndex = start;
     const quote = QUOTE.test(text) ? text.slice(start, QUOTE.lastIndex) : '';
     out += text.slice(copied, start) + quote + REDACTED + quote;
-    copied = KEY_VALUE.lastIndex;
+    copied = end;
     KEY.lastIndex = copied;
   }
   return copied === 0 ? text : out + text.slice(copied);
@@ -158,8 +252,8 @@ function redactUserinfo(text: string): string {
  * Las claves van antes que las URL: en `redis://u:c@h?password=a@b`, al revés,
  * la última `@` borraría `password=` y dejaría `b` a la vista.
  *
- * Si se examina solo el principio y, ya redactado, cabe entero, su final podría
- * ser un token partido: se registra únicamente la marca.
+ * Si se examina solo el principio, su último tramo sin espacios ni comillas
+ * podría ser un secreto partido (`https://u:SECR`): no se registra.
  */
 export function redactText(text: string): string {
   const out = redactJwts(
@@ -174,11 +268,18 @@ export function redactText(text: string): string {
     ),
   );
   const skipped = Math.max(text.length - MAX_SCANNED_LENGTH, 0);
-  if (skipped > 0 && out.length <= MAX_STRING_LENGTH) {
-    return `[truncado: ${text.length} caracteres]`;
-  }
-  const extra = out.length + skipped - MAX_STRING_LENGTH;
+  const safe = skipped > 0 ? lastRunStart(out) : out.length;
+  if (safe === 0 && skipped > 0) return `[truncado: ${text.length} caracteres]`;
+  const shown = Math.min(safe, MAX_STRING_LENGTH);
+  const extra = out.length + skipped - shown;
   return extra > 0
-    ? `${out.slice(0, MAX_STRING_LENGTH)}…[truncado: ${extra} caracteres]`
+    ? `${out.slice(0, shown)}…[truncado: ${extra} caracteres]`
     : out;
+}
+
+/** Inicio del último tramo sin espacios, comillas, `<` ni `>`. */
+function lastRunStart(text: string): number {
+  let start = text.length;
+  while (start > 0 && !/[\s"'<>]/.test(text[start - 1])) start -= 1;
+  return start;
 }

@@ -9,7 +9,7 @@ export { REDACTED };
  * cadenas de conexión, biometría y firmas.
  */
 const SENSITIVE_FRAGMENT =
-  /pass(word)?|pwd|contrasena|secret|token|authorization|cookie|(api|private|access|signing|encryption)[-_. ]?key|credential|session|(database|redis)[-_. ]?url|biometr|huella|fingerprint|signature|svix/i;
+  /pass(word)?|pwd|contraseni?a|secret|token|authorization|cookie|(api|private|access|signing|encryption)[-_. ]?key|credential|session|(database|redis)[-_. ]?url|biometr|huella|fingerprint|signature|svix/i;
 
 /**
  * Siglas sensibles. Solo cuentan al principio o al final de una palabra de la
@@ -21,8 +21,13 @@ const SENSITIVE_FRAGMENT =
 const SENSITIVE_ACRONYM =
   /^(otp|dsn|curp|rfc|nss|clabe)|(otp|dsn|curp|rfc|nss|clabe)\d*$|((?<!o)otp|dsn|curp|rfc|nss|clabe)(code|codigo|value|valor|hash|number|numero)/i;
 
-/** `pin` solo como palabra completa; `clave` no en `enclave` ni similares. */
-const SENSITIVE_WORD = /^pin$|^(?!(en|con|auto)claves?$).*clave/i;
+/**
+ * `pin` y `nip` solo como palabra completa, en plural, numerados o pegados a un
+ * prefijo o sufijo conocido (`userpin`, `pincode`): por fragmento, `spinner`,
+ * `mapping` o `snippet` los contienen. `clave` no en `enclave` ni similares.
+ */
+const SENSITIVE_WORD =
+  /^(user|usuario|employee|empleado|new|nuevo)?(pin|nip)(code|codigo|value|valor|hash|number|numero)?s?\d*$|^(?!(en|con|auto)claves?$).*clave/i;
 
 /** Objetos de autenticación, en los que `code` es un código de un solo uso. */
 const AUTH_WORD = /^(auth|oauth2?|authentication|login|signin|mfa|2fa|totp)$/i;
@@ -66,6 +71,16 @@ function wordsOf(key: string): string[] {
   return key
     .split(/(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+/)
     .flatMap((word) => [word, ...word.split(/(?<=[A-Z])(?=[A-Z][a-z])/)]);
+}
+
+/** `name`, con tantos `_` delante como hagan falta para no estar en `used`. */
+export function freeName(
+  name: string,
+  used: { has(name: string): boolean },
+): string {
+  let free = name;
+  while (used.has(free)) free = `_${free}`;
+  return free;
 }
 
 export function isSensitiveKey(key: string): boolean {
@@ -200,9 +215,10 @@ function copyObject(
 ): unknown {
   if (!state.budget.take(3)) return '[truncado]';
   const keys = Object.keys(source);
-  const entries: [string, unknown][] = [];
+  const entries = new Map<string, unknown>();
   for (const key of keys.slice(0, MAX_ITEMS)) {
-    const name = redactText(key);
+    // Dos claves distintas pueden quedar iguales al redactarlas.
+    const name = freeName(redactText(key), entries);
     if (state.budget.spent || !state.budget.take(jsonBytes(name))) break;
     const sensitive = isSensitiveKey(key) || (inAuth && /^code$/i.test(key));
     const item = sensitive
@@ -213,10 +229,12 @@ function copyObject(
           state,
           wordsOf(key).some((word) => AUTH_WORD.test(word)),
         );
-    entries.push([name, item]);
+    entries.set(name, item);
   }
-  const extra = keys.length - entries.length;
-  if (extra > 0) entries.push(['[truncado]', `${extra} claves`]);
+  const extra = keys.length - entries.size;
+  if (extra > 0) {
+    entries.set(freeName('[truncado]', entries), `${extra} claves`);
+  }
   // `fromEntries` crea propiedades propias: una clave `__proto__` no toca el
   // prototipo de la copia.
   return Object.fromEntries(entries);

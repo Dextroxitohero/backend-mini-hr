@@ -1,6 +1,6 @@
 import type { LoggerService, LogLevel } from '@nestjs/common';
 import { RequestContext } from '../http/request-context';
-import { LineBudget, redact } from './redact';
+import { LineBudget, freeName, redact } from './redact';
 
 export type { LogLevel };
 
@@ -141,15 +141,16 @@ function messageFields(message: unknown, budget: LineBudget): object {
 
 /**
  * Une los campos de la línea con los del objeto registrado. Un campo del objeto
- * que coincide con uno propio de la línea sale con `_` delante: no lo sustituye
- * ni se pierde.
+ * que coincide con uno propio de la línea sale con `_` delante (los que hagan
+ * falta hasta dar con un nombre libre): no lo sustituye ni se pierde.
  */
 function mergeFields(own: object, fields: object, tail: object): object {
   const reserved = new Set([...Object.keys(own), ...Object.keys(tail)]);
+  const used = new Set([...reserved, ...Object.keys(fields)]);
   return Object.fromEntries([
     ...Object.entries(own),
     ...Object.entries(fields).map(([key, value]): [string, unknown] => [
-      reserved.has(key) ? `_${key}` : key,
+      reserved.has(key) ? freeName(key, used) : key,
       value,
     ]),
     ...Object.entries(tail),

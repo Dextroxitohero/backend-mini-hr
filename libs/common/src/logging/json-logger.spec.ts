@@ -199,6 +199,14 @@ describe('JsonLogger', () => {
       RequestContext.run({ requestId: JWT }, () => logger.log('x'));
       expect(parsed()[0].requestId).toBe('[REDACTED]');
     });
+
+    it('tenantId del contexto', () => {
+      const { logger, parsed } = setup();
+      RequestContext.run({ requestId: 'r-1', tenantId: JWT }, () =>
+        logger.log('x'),
+      );
+      expect(parsed()[0].tenantId).toBe('[REDACTED]');
+    });
   });
 
   it('acota la longitud del mensaje', () => {
@@ -266,6 +274,19 @@ describe('JsonLogger', () => {
     });
   });
 
+  it('un campo que choca busca un nombre libre y no pierde ningún valor', () => {
+    const { logger, parsed } = setup();
+    logger.log({ level: 'A', _level: 'B', ___level: 'C', service: 's' });
+    expect(parsed()[0]).toMatchObject({
+      level: 'info',
+      __level: 'A',
+      _level: 'B',
+      ___level: 'C',
+      service: 'gateway',
+      _service: 's',
+    });
+  });
+
   it('un campo que la línea no lleva conserva su nombre', () => {
     const { logger, parsed } = setup();
     logger.log({ requestId: 'r', tenantId: 't' });
@@ -298,6 +319,22 @@ describe('JsonLogger', () => {
         context: 'Ctx',
         stack: 'Error: pila',
       });
+    });
+
+    // Cada carácter ocupa 6 bytes en JSON: un texto de 8 KiB son unos 48 KiB.
+    const heavy = '\u0001'.repeat(8_192);
+    it.each<[string, string | undefined, string]>([
+      ['el stack', heavy, 'Ctx'],
+      ['el contexto', undefined, heavy],
+    ])('%s consume del mismo presupuesto', (_name, stack, context) => {
+      const { logger, lines, parsed } = setup();
+      logger.error({ list: Array(10).fill(heavy) }, stack, context);
+      expect(Buffer.byteLength(lines[0].line)).toBeLessThanOrEqual(
+        MAX_LINE_BYTES,
+      );
+      // De los 5 textos que caben en la línea, uno es el stack o el contexto.
+      const { list } = parsed()[0] as { list: string[] };
+      expect(list.filter((item) => item === heavy)).toHaveLength(4);
     });
 
     it('una línea que cabe no lleva marca', () => {

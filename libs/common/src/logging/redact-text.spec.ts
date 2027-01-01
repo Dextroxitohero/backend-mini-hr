@@ -110,6 +110,147 @@ describe('redactText', () => {
       'secret: {"a":"x y"}, b',
       `secret: ${REDACTED}, b`,
     ],
+    // H-3: objetos y arreglos hasta su cierre real.
+    [
+      'objeto con niveles',
+      '{"secret":{"meta":{"id":1},"value":"abc9"}, "n":1}',
+      `{"secret":${REDACTED}, "n":1}`,
+    ],
+    [
+      'cierre dentro de un texto',
+      'token: {"v":"a}bc9"}, x',
+      `token: ${REDACTED}, x`,
+    ],
+    [
+      'comilla escapada dentro de un texto',
+      'token: {"v":"a\\"}bc9"}, x',
+      `token: ${REDACTED}, x`,
+    ],
+    [
+      'texto que acaba en barra',
+      'token: {"v":"a\\\\"}, x "}',
+      `token: ${REDACTED}, x "}`,
+    ],
+    [
+      'objeto en JSON escapado',
+      '{\\"token\\":{\\"v\\":\\"a\\\\\\"}bc9\\"}, \\"n\\":1}',
+      `{\\"token\\":${REDACTED}, \\"n\\":1}`,
+    ],
+    [
+      'arreglo con niveles',
+      'tokens=[[1],{"a":["abc9"]}] x',
+      `tokens=${REDACTED} x`,
+    ],
+    [
+      'objeto de util.inspect',
+      "secret: { a: 'x}', b: `}`, c: 'abc9' }, n",
+      `secret: ${REDACTED}, n`,
+    ],
+    ['apóstrofo suelto', "secret: {it's: abc9} x", `secret: ${REDACTED} x`],
+    ['objeto sin cerrar', 'secret: {"a":{"b":1}, abc9', `secret: ${REDACTED}`],
+    // H-5: Authorization con otros esquemas.
+    ['Authorization', 'Authorization: abc9', `Authorization: ${REDACTED}`],
+    [
+      'authorizationHeader',
+      'authorizationHeader: abc9',
+      `authorizationHeader: ${REDACTED}`,
+    ],
+    [
+      'Authorization ApiKey',
+      'Authorization: ApiKey abc9 x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'Authorization ApiKey entre comillas',
+      'Authorization: ApiKey "abc9\'c d" x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'Authorization codificado',
+      'authorization%3A%20ApiKey%20abc9&n=1',
+      `authorization%3A%20${REDACTED}&n=1`,
+    ],
+    [
+      'Authorization en JSON',
+      '{"authorization":"ApiKey abc9","n":1}',
+      `{"authorization":"${REDACTED}","n":1}`,
+    ],
+    [
+      'Authorization Digest',
+      'Authorization: Digest a="b c", response="abc9" x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'Authorization AWS4',
+      'authorization=AWS4-HMAC-SHA256 Credential=a/b, Signature=abc9 x',
+      `authorization=${REDACTED} x`,
+    ],
+    [
+      'Authorization no pasa de la línea',
+      'Authorization: abc9\nHost: h',
+      `Authorization: ${REDACTED}\nHost: h`,
+    ],
+    [
+      'Authorization Basic se redacta aunque parezca una palabra',
+      'Authorization: Basic abcdef x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'Authorization Bearer conserva el esquema',
+      'Authorization: Bearer abc9 x',
+      `Authorization: Bearer ${REDACTED} x`,
+    ],
+    // H-5: claves compuestas o codificadas.
+    ['password.value', 'password.value=abc9', `password.value=${REDACTED}`],
+    [
+      '"password.value"',
+      '{"password.value":"abc9"}',
+      `{"password.value":"${REDACTED}"}`,
+    ],
+    ['password[]', 'password[]=abc9&n=1', `password[]=${REDACTED}&n=1`],
+    ['password[0]', 'password[0]=abc9', `password[0]=${REDACTED}`],
+    ['user[password]', 'user[password]=abc9', `user[password]=${REDACTED}`],
+    [
+      'password[] codificado',
+      'password%5B%5D=abc9',
+      `password%5B%5D=${REDACTED}`,
+    ],
+    [
+      'user[password] codificado',
+      'user%5Bpassword%5D%3Dabc9',
+      `user%5Bpassword%5D%3D${REDACTED}`,
+    ],
+    ['token%5Fhash', 'token%5Fhash=abc9', `token%5Fhash=${REDACTED}`],
+    ['api%5Fkey', 'api%5Fkey=abc9', `api%5Fkey=${REDACTED}`],
+    ['svix%2Did', 'svix%2Did=abc9', `svix%2Did=${REDACTED}`],
+    [
+      'contrase%C3%B1a',
+      'contrase%C3%B1a=abc9&n=1',
+      `contrase%C3%B1a=${REDACTED}&n=1`,
+    ],
+    [
+      'contraseña con doble codificación',
+      'contrase%25C3%25B1a=abc9',
+      `contrase%25C3%25B1a=${REDACTED}`,
+    ],
+    [
+      'contraseña descompuesta y codificada',
+      'contrasen%CC%83a=abc9',
+      `contrasen%CC%83a=${REDACTED}`,
+    ],
+    ['contraseña en latin1', 'contrase%F1a=abc9', `contrase%F1a=${REDACTED}`],
+    [
+      'contraseña con \\u',
+      '"contrase\\u00f1a":"abc9"',
+      `"contrase\\u00f1a":"${REDACTED}"`,
+    ],
+    ['contrasenia', 'contrasenia=abc9', `contrasenia=${REDACTED}`],
+    // H-5: Bearer entre corchetes.
+    ['Bearer [x]', 'Bearer [abc9] x', `Bearer [${REDACTED}] x`],
+    ['Bearer ["x"]', 'Bearer ["abc9"]', `Bearer ["${REDACTED}"]`],
+    ['Bearer <x>', 'Bearer <abc9>', `Bearer <${REDACTED}>`],
+    // H-6
+    ['sufijo con guion', 'secret-key=abc9', `secret-key=${REDACTED}`],
     // Basic
     ['Basic', 'Basic dTpw x', `Basic ${REDACTED} x`],
     ['Basic con relleno', 'basic dXNlcjpwdw==', `basic ${REDACTED}`],
@@ -192,6 +333,13 @@ describe('redactText', () => {
     '%20forbearer abc',
     'usa basic auth',
     'Basic plan, basic: 5000',
+    // H-7: ningún base64 mide 4n+1, aunque Node lo decodifique con `:`.
+    'Basic ajpha',
+    '[TokenService]: falló',
+    'token.service.js: sin permiso',
+    'authorization.guard.ts:10:5',
+    'AuthorizationGuard: permiso denegado',
+    'falta la cabecera Authorization',
     'WWW-Authenticate: Basic realm="x"',
     'Unexpected token < in JSON',
     'at next (/app/token.service.js:12:5)',
@@ -226,13 +374,12 @@ describe('redactText', () => {
 
   it('examina un tamaño acotado, sin agotar la pila con textos mayores', () => {
     const size = 16 * MAX_SCANNED_LENGTH;
-    const out = redactText(`Bearer abc9 https://u:${'c'.repeat(size)}@h`);
-    expect(out).toMatch(
-      /^Bearer \[REDACTED\] https:\/\/u:c+…\[truncado: \d+ c/,
-    );
+    const text = `Bearer abc9 ${'c '.repeat(size / 2)}`;
+    const out = redactText(text);
+    expect(out).toMatch(/^Bearer \[REDACTED\] (?:c )+…\[truncado: \d+ c/);
     expect(out.length).toBeLessThan(MAX_STRING_LENGTH + 50);
-    expect(redactText('a'.repeat(MAX_SCANNED_LENGTH + 5))).toContain(
-      `[truncado: ${MAX_SCANNED_LENGTH + 5 - MAX_STRING_LENGTH} caracteres]`,
+    expect(redactText('a '.repeat(MAX_SCANNED_LENGTH))).toBe(
+      `${'a '.repeat(MAX_STRING_LENGTH / 2)}…[truncado: ${2 * MAX_SCANNED_LENGTH - MAX_STRING_LENGTH} caracteres]`,
     );
   });
 
@@ -240,7 +387,32 @@ describe('redactText', () => {
     const head = 'password="';
     const pad = 'x'.repeat(MAX_SCANNED_LENGTH - head.length - 15);
     const text = `${head}${pad}" https://u:abc9@h`;
-    expect(redactText(text)).toBe(`[truncado: ${text.length} caracteres]`);
+    expect(redactText(text)).toMatch(
+      /^password="\[REDACTED\]" …\[truncado: \d+ caracteres\]$/,
+    );
+  });
+
+  // H-8: lo redactado supera 8192 por poco y el secreto partido empieza antes.
+  it.each([
+    ['URL', 'https://u:SECRETO', '@h'],
+    ['JWT', 'eyJhbGciOiSECRETO', '.e30.x'],
+    ['Basic', 'Basic secreto', 'dTpw'],
+  ])('el corte no deja el principio de un secreto partido: %s', (_n, a, b) => {
+    const visible = 'y '.repeat((MAX_STRING_LENGTH - 60) / 2);
+    const head = 'password="';
+    const size = MAX_SCANNED_LENGTH - visible.length - head.length - 2;
+    const filler = 'x'.repeat(size - a.length - 40);
+    const split = a + 's'.repeat(40);
+    const text = `${visible}${head}${filler}" ${split}${b}`;
+    expect(text.slice(0, MAX_SCANNED_LENGTH).endsWith(split)).toBe(true);
+    const out = redactText(text);
+    expect(out).not.toMatch(/secreto|sss/i);
+    expect(out.startsWith(`${visible}password="${REDACTED}"`)).toBe(true);
+  });
+
+  it('un único tramo sin examinar del todo deja solo la marca', () => {
+    const size = MAX_SCANNED_LENGTH + 5;
+    expect(redactText('a'.repeat(size))).toBe(`[truncado: ${size} caracteres]`);
   });
 
   // 1 MiB por caso: con retroceso cuadrático serían minutos.
@@ -296,17 +468,37 @@ describe('redactText', () => {
     [':// y muchas @', `://${fill('@')}`],
     [':// y muchos :', `://${fill(':')}@`],
     [':// y dígitos', `://u:${fill('1')}/@`],
-  ])('1 MiB adversarial en menos de 100 ms: %s', (_name, text) => {
-    // El mejor de varios: mide el algoritmo, no la carga de la máquina. Un coste
-    // cuadrático (segundos por intento) no mejora al repetir, así que se corta.
+    ['token={ anidados', `token=${fill('{')}`],
+    ['token={ y cierres', `token=${fill('{}')}`],
+    ['token={ y textos', `token={${fill('"a"')}`],
+    ['token={ y barras', `token={${fill('\\')}`],
+    ['token={ y comillas escapadas', `token={"${fill('\\"')}`],
+    ['token={} repetido', fill('token={} ')],
+    ['token. repetido', fill('token.')],
+    ['token. y una palabra larga', `token.${fill('a')}`],
+    ['token.a repetido', fill('token.a')],
+    ['token[ repetido', fill('token[')],
+    ['token] repetido', fill('token]')],
+    ['token[a] repetido', fill('token[a]')],
+    ['token%5B repetido', fill('token%5B')],
+    ['authorization: repetido', fill('authorization: ')],
+    ['authorization y espacios', `authorization: a${fill(' ')}`],
+    ['authorization y parámetros', `authorization: a ${fill('b=c,')}`],
+    ['authorization y comillas', fill('authorization: a b="')],
+    ['authorization: bearer repetido', fill('authorization: bearer ')],
+    ['bearer [ repetido', fill('bearer [')],
+  ])('1 MiB adversarial en menos de 1 s: %s', (_name, text) => {
+    // El límite es holgado porque una expresión catastrófica tarda muchos
+    // segundos con 1 MiB, y el mejor de varios mide el algoritmo, no la carga de
+    // la máquina. Repetir no mejora un coste cuadrático, así que se corta.
     let best = Infinity;
     let last = 0;
-    for (let i = 0; i < 15 && best >= 100 && last < 1_000; i += 1) {
+    for (let i = 0; i < 5 && best >= 1_000 && last < 5_000; i += 1) {
       const start = performance.now();
       redactText(text);
       last = performance.now() - start;
       best = Math.min(best, last);
     }
-    expect(best).toBeLessThan(100);
+    expect(best).toBeLessThan(1_000);
   });
 });

@@ -94,6 +94,22 @@ describe('redact', () => {
     'userPin',
     'pin_code',
     'PINCode',
+    // H-9
+    'nip',
+    'NIP',
+    'userNip',
+    'nip_empleado',
+    'nips',
+    'pincode',
+    'userpin',
+    'pin2',
+    'userPin2',
+    'pins',
+    'PINs',
+    'contrasenia',
+    'nuevaContrasenia',
+    // H-6
+    'employeecurpnumber',
   ])('considera sensible la clave %p', (key) => {
     expect(isSensitiveKey(key)).toBe(true);
   });
@@ -123,6 +139,16 @@ describe('redact', () => {
     'spinner',
     'mapping',
     'pinned',
+    'snippet',
+    'snippets',
+    'codeSnippet',
+    'spin',
+    'pinning',
+    'pinterest',
+    'opinion',
+    'turnip',
+    'manipulation',
+    'pinpoint',
     'shipping',
     'PINNED',
     'enclave',
@@ -203,6 +229,23 @@ describe('redact', () => {
       [`k ${REDACTED}`]: 1,
     });
     expect(input).toEqual(before);
+  });
+
+  it('no pierde valores si dos claves quedan iguales al redactarlas', () => {
+    expect(redact({ 'Bearer a1': 1, 'Bearer b2': 2, '_Bearer c3': 3 })).toEqual(
+      {
+        [`Bearer ${REDACTED}`]: 1,
+        [`_Bearer ${REDACTED}`]: 2,
+        [`__Bearer ${REDACTED}`]: 3,
+      },
+    );
+    const big = Object.fromEntries(
+      Array.from({ length: MAX_ITEMS + 1 }, (_, i) => [`k${i}`, i]),
+    );
+    expect(redact({ '[truncado]': 'x', ...big })).toMatchObject({
+      '[truncado]': 'x',
+      '_[truncado]': '2 claves',
+    });
   });
 
   it('redacta message y stack de un error, su cause y los de AggregateError', () => {

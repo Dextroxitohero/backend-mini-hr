@@ -1,18 +1,20 @@
-# Logs sin secretos (BE-12-008, BE-12-008-FIX)
+# Logs sin secretos (BE-12-008, BE-12-008-FIX, BE-12-008-FIX2)
 
 `JsonLogger` escribe una línea JSON por evento y redacta antes de escribir. Es una red de seguridad (12-audit, regla 10): los módulos siguen sin registrar secretos, contraseñas, tokens ni biometría.
 
 ## Qué se redacta
 
 - **Por clave** (`redact.ts`): el valor completo pasa a `[REDACTED]`.
-  - Por fragmento, sin distinguir mayúsculas ni tildes: contraseñas (`password`, `pwd`, `contraseña`), secretos, tokens, `authorization`, cookies, `apiKey`, `privateKey`, `accessKey`, `signingKey`, `encryptionKey`, credenciales, sesión, URL de base de datos y Redis, `biometr*`, `huella`, `fingerprint`, `signature`, `svix*`. Los compuestos admiten `-`, `_`, `.` o un espacio (`api.key`).
+  - Por fragmento, sin distinguir mayúsculas ni tildes: contraseñas (`password`, `pwd`, `contraseña`, `contrasenia`), secretos, tokens, `authorization`, cookies, `apiKey`, `privateKey`, `accessKey`, `signingKey`, `encryptionKey`, credenciales, sesión, URL de base de datos y Redis, `biometr*`, `huella`, `fingerprint`, `signature`, `svix*`. Los compuestos admiten `-`, `_`, `.` o un espacio (`api.key`).
   - Siglas `otp`, `dsn`, `curp`, `rfc`, `nss`, `clabe`: solo al principio o al final de una palabra de la clave. Así `footprint` o `rootPath` (contienen `otp`) se registran. Una sigla pegada a otra palabra también cuenta (`SMSOTPCode`), y en minúsculas si la sigue un sufijo conocido (`smsotpcode`, `employeecurphash`).
-  - `pin`: solo como palabra completa (`userPin`, `pin_code`; no `spinner` ni `pinned`). `clave`: en cualquier palabra salvo `enclave`, `conclave` y `autoclave`; también redacta claves de catálogo como `claveProdServ`.
+  - `pin` y `nip`: solo como palabra completa (`userPin`, `pin_code`), en plural, numerados (`pins`, `pin2`) o pegados a un prefijo o sufijo conocido (`userpin`, `pincode`); no `spinner`, `pinned` ni `snippet`. `clave`: en cualquier palabra salvo `enclave`, `conclave` y `autoclave`; también redacta claves de catálogo como `claveProdServ`.
   - `code`: solo directamente dentro de un objeto de autenticación (`auth`, `oauth`, `login`, `mfa`...). Fuera es un código de error. **Decisión del Spec Owner (L-3):** `auth.data.code` y `auth.codes` se registran; heredar la regla a más niveles ocultaría `auth.error.code`, que hace falta para diagnosticar. Quien guarde ahí un código de un solo uso debe usar una clave sensible (`otp`).
 - **Por valor** (`redact-text.ts`), en cualquier texto, también en `message`, `stack`, contexto y nombres de clave: solo se sustituye el fragmento.
-  - `Bearer <token>` y `Basic <base64>`, también codificados (`%20Bearer%20x`), escapados (`Bearer \"x\"`) o con `:`, `=` o `+`. `basic auth` y otras palabras corrientes se conservan.
+  - `Bearer <token>` y `Basic <base64>`, también codificados (`%20Bearer%20x`), escapados (`Bearer \"x\"`), entre corchetes (`Bearer [x]`) o con `:`, `=` o `+`. `basic auth` y otras palabras corrientes se conservan.
   - JWT/JWE, firmas `v1,<base64>` (también con `%2B`, `%2F`) y cabeceras `svix-*` o `svix_*`.
-  - `password=x`, `pwd=x`, `secret=x`, `token=x` y similares, con `=` o `:`, con prefijo o sufijo (`REDIS_PASSWORD`) y dentro de JSON.
+  - `password=x`, `pwd=x`, `secret=x`, `token=x` y similares, con `=` o `:`, con prefijo o sufijo (`REDIS_PASSWORD`) y dentro de JSON. También claves compuestas con `=` o entre comillas (`password.value=x`, `password[]=x`, `user[password]=x`) y codificadas en URL (`contrase%C3%B1a=x`, `password%5B%5D=x`).
+  - Un objeto o arreglo bajo una de esas claves se redacta hasta su cierre real, contando niveles y saltando los textos; si no se cierra, hasta el final.
+  - `Authorization: x`, `Authorization: <esquema> x` y sus parámetros (`Digest`, `AWS4-HMAC-SHA256`). De `Bearer` y `Basic` se conserva el nombre del esquema.
   - `scheme://usuario:clave@host` → `scheme://[REDACTED]@host`. Se respeta el `***` que ya dejó `sanitizeError`.
 - **Errores**: `name`, `message`, `stack`, `cause` (recursivo) y `AggregateError.errors`.
 - **Binarios** (`Buffer`, `Uint8Array`... y `{type:'Buffer',data:[…]}`): solo su tamaño.
@@ -20,7 +22,7 @@
 
 ## Campos propios de la línea
 
-`time`, `level`, `service`, `context`, `requestId`, `tenantId`, `stack` y `extra` no los sustituye un objeto registrado. Si el objeto trae un campo con el nombre de uno presente en la línea, sale con `_` delante (`_level`).
+`time`, `level`, `service`, `context`, `requestId`, `tenantId`, `stack` y `extra` no los sustituye un objeto registrado. Si el objeto trae un campo con el nombre de uno presente en la línea, sale con `_` delante (`_level`), o con más si ese nombre también está ocupado. Lo mismo ocurre con dos claves que quedan iguales al redactarlas. Ningún valor se pierde.
 
 ## Límites
 
@@ -29,7 +31,7 @@
 | Profundidad | 6 | `[MaxDepth]` |
 | Objeto ya visitado | — | `[Circular]` |
 | Caracteres por texto | 8192 | `…[truncado: N caracteres]` |
-| Caracteres examinados por texto | 1 MiB | la anterior, o `[truncado: N caracteres]` sola si lo redactado podría acabar en un token partido |
+| Caracteres examinados por texto | 1 MiB | la anterior; no se registra el último tramo examinado (hasta un espacio, comilla, `<` o `>`), que podría ser un secreto partido |
 | Elementos por arreglo | 100 | `[truncado: N elementos]` |
 | Claves por objeto | 100 | `"[truncado]": "N claves"` |
 | Bytes por línea (UTF-8, ya en JSON) | 256 KiB | las dos anteriores, `[truncado: N caracteres]` o `[truncado]` |
@@ -38,11 +40,12 @@ El texto se recorta después de redactar: al revés, un token partido dejaría d
 
 ## Qué no cubre
 
-- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x` o `pin: x` en un mensaje (`clave` también nombra permisos y catálogos), `Cookie: x`.
+- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x`, `pin: x` o `nip: x` en un mensaje (`clave` también nombra permisos y catálogos), `Cookie: x`.
+- `password:` con el valor en la línea siguiente, y claves compuestas sin comillas con `:` (`password.value: x`): se confunden con `token.service.js:12`.
 - Valores sin comillas en un texto: llegan hasta el primer espacio, comilla, `&`, `,` o `;`. En `password=a,b` queda `b`.
 - URL HTTP cuya clave parece un puerto y sigue con `/`, `?` o `#` (`http://u:1234/x@h`): es indistinguible de `host:puerto/ruta`. Tampoco una URL entera codificada (`redis%3A%2F%2F…`).
 - `@app/queue` conserva su propio redactor (`sanitizeError`), que examina 4096 caracteres; este recorre el texto completo, por lo que no comparten expresiones.
-- Ante la duda se redacta de más: en `bearer ausente` se pierde la segunda palabra, en `invalid token: expired` el motivo, y en una URL con credenciales y otra `@` más adelante, todo hasta la última.
+- Ante la duda se redacta de más: en `bearer ausente` se pierde la segunda palabra, en `invalid token: expired` el motivo, en `Authorization: x rechazada` la palabra que sigue al valor, y en una URL con credenciales y otra `@` más adelante, todo hasta la última.
 
 ## Mutaciones
 
@@ -63,3 +66,14 @@ BE-12-008-FIX añade 92, que también mueren:
 | Auth | quitar cada palabra (`oauth2`, `authentication`, `login`, `signin`, `mfa`, `2fa`); `toJSON` que pierde el contexto de auth o no suma profundidad |
 | Texto | quitar cada forma de `Bearer`, `Basic`, firma, clave/valor y URL; URL antes que las claves; expresiones cuadráticas |
 | Línea | sin presupuesto; contar caracteres en vez de bytes o sin escapes; presupuesto por campo; stack al final; sin marca; el objeto sustituye los campos propios |
+
+BE-12-008-FIX2 añade 59, que también mueren:
+
+| Grupo | Mutaciones |
+|---|---|
+| Claves | quitar `nip`, `userpin`, `pincode`, `pins`, `pin2`, `contrasenia` o el sufijo `number`; `pin` por fragmento |
+| Texto | cada forma de `Authorization`, clave compuesta, clave codificada y `Bearer [x]`; sufijo con guion; regla `4n+1` de `Basic` |
+| Objetos en texto | sin contar niveles; sin saltar textos; cada clase de comilla; cierres escapados; sin cerrar |
+| Corte | conservar el último tramo de un texto sin examinar del todo, o quitarlo siempre |
+| Línea | un solo `_`; nombres libres sin mirar los del objeto; stack o contexto con presupuesto propio; `tenantId` sin redactar |
+| Rendimiento | expresión cuadrática; ruta de clave sin acotar |
