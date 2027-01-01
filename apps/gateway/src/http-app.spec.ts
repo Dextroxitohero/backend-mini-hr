@@ -5,6 +5,7 @@ import type {
   OutgoingHttpHeaders,
   Server,
 } from 'node:http';
+import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { LoggerService } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -49,6 +50,39 @@ function send(
     req.on('error', reject);
     req.end(body);
   });
+}
+
+/** Un único socket, para decidir cuándo se envía cada parte del cuerpo. */
+async function rawClient(base: string) {
+  const { hostname, port } = new URL(base);
+  const socket = connect(Number(port), hostname);
+  let output = '';
+  let closed = false;
+  let wake = (): void => undefined;
+  socket.setEncoding('latin1');
+  socket.on('data', (chunk: string) => {
+    output += chunk;
+    wake();
+  });
+  socket.on('error', () => undefined);
+  socket.on('close', () => {
+    closed = true;
+    wake();
+  });
+  await new Promise<void>((resolve) => socket.once('connect', resolve));
+  return {
+    write: (data: string) => void socket.write(data),
+    /** Lo recibido desde la última vez, al cumplir `pattern` o al cerrarse. */
+    async until(pattern: RegExp): Promise<string> {
+      while (!pattern.test(output) && !closed) {
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+      const received = output;
+      output = '';
+      return received;
+    },
+    close: () => void socket.destroy(),
+  };
 }
 
 /** ETag débil que Express calcula por defecto para un cuerpo. */
@@ -246,6 +280,56 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
       expect(await status('198.51.100.1')).toBe(200);
       expect(await status('198.51.100.1')).toBe(429);
       expect(await status('198.51.100.2')).toBe(200);
+    });
+
+    it('los demás métodos también cuentan y se limitan (Q-3)', async () => {
+      const base = await start('test', 0, 2);
+      expect((await send(`${base}${WEBHOOK}`)).status).toBe(200);
+      expect((await send(`${base}${WEBHOOK}`)).status).toBe(200);
+      const post = await send(`${base}${WEBHOOK}`, {}, Buffer.from('{}'));
+      expect(post.status).toBe(429);
+      expect((await send(`${base}${WEBHOOK}`)).status).toBe(429);
+      expect(received).toHaveLength(2);
+    });
+
+    describe('429 con el cuerpo a medio subir (Q-3)', () => {
+      const GET_HEALTH = 'GET /health HTTP/1.1\r\nHost: app.test\r\n\r\n';
+
+      /** Agota el límite, sube 10 bytes y espera al 429 sin enviar el resto. */
+      async function rejectedUpload(framing: string, firstPart: string) {
+        const base = await start('test', 0, 1);
+        await send(`${base}${WEBHOOK}`, {}, Buffer.from('{}'));
+        const client = await rawClient(base);
+        client.write(
+          `POST ${WEBHOOK} HTTP/1.1\r\nHost: app.test\r\n${framing}\r\n\r\n${firstPart}`,
+        );
+        const rejected = await client.until(/"RATE_LIMITED"[^]*\}\}$/);
+        expect(rejected).toMatch(/^HTTP\/1\.1 429 /);
+        expect(rejected).not.toMatch(/^connection: close/im);
+        return client;
+      }
+
+      it('si el resto cabe en el máximo, la conexión sirve para otra petición', async () => {
+        const client = await rejectedUpload(
+          'Content-Length: 1000',
+          'x'.repeat(10),
+        );
+        client.write('x'.repeat(990) + GET_HEALTH);
+        expect(await client.until(/\r\n\r\n/)).toMatch(/^HTTP\/1\.1 200 /);
+        client.close();
+      });
+
+      it('si lo supera, se cierra sin leerlo entero ni atender otra petición', async () => {
+        const client = await rejectedUpload(
+          'Transfer-Encoding: chunked',
+          `a\r\n${'x'.repeat(10)}\r\n`,
+        );
+        // 2048 bytes; el máximo es 1024.
+        client.write(`800\r\n${'x'.repeat(2048)}\r\n0\r\n\r\n${GET_HEALTH}`);
+        // Sin el tope llegaría el 200 de /health.
+        expect(await client.until(/\r\n\r\n/)).toBe('');
+        client.close();
+      });
     });
 
     it('no afecta a las demás rutas', async () => {

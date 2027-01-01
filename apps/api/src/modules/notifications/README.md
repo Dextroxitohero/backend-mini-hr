@@ -88,7 +88,7 @@ Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webh
 - **`401` con el envelope común** (§5): es idéntico en todos los casos. El motivo solo queda en el log.
 - **Mensaje desconocido, `503` o `204` según `created_at`:** el aviso puede llegar antes de que el Worker guarde el id del proveedor. Con menos de 15 min (`UNKNOWN_MESSAGE_RETRY_MS`) responde `503` y Resend lo reintenta. Con 15 min o más, o sin un `created_at` válido, responde `204`. Uno más de 5 min en el futuro (`MAX_EVENT_CLOCK_SKEW_MS`) no es válido. En ningún caso se guarda la clave. No se usa `svix-timestamp` porque es nuevo en cada reintento: el aviso nunca sería antiguo.
 - **Límite por IP:** lo aplica el Gateway (`GATEWAY_WEBHOOK_RATE_LIMIT`, 600 por minuto por defecto). Por encima responde `429` con `Retry-After` sin llegar a la API, y Resend lo reintenta. Cada réplica lleva su cuenta, en memoria.
-- **Log de rechazos muestreado:** una línea `warn` por motivo y minuto en cada réplica; `omitted` dice cuántos se callaron desde la anterior. Los `503` de la ruta no añaden el `error` del filtro global: quien los lanza ya registró el motivo.
+- **Log de rechazos muestreado:** una línea `warn` por motivo y minuto en cada réplica; `omitted` dice cuántos se callaron desde la anterior. El muestreo no alcanza al log de acceso general, que sigue escribiendo una línea `info` por petición: una en el Gateway y otra en la API (un `429` no llega a la API y solo deja la del Gateway). Queda fuera de alcance: es igual en todas las rutas y cambiarlo es una decisión para todo el log de acceso; aquí lo acota el límite por IP. Los `503` de la ruta no añaden el `error` del filtro global: quien los lanza ya registró el motivo.
 - **Log:** id del aviso, tipo y resultado. De una petición rechazada, solo el resultado, porque su id no está verificado. Nunca el cuerpo, la dirección, el id del mensaje en Resend ni las cabeceras de firma.
 
 | `result`                                                       | Significado                                                                  |
@@ -106,6 +106,13 @@ Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webh
 ### Configurar el webhook en Resend
 
 URL `https://<gateway>/webhooks/email-provider`, con los eventos `email.delivered`, `email.bounced`, `email.failed` y `email.suppressed`. El «Signing Secret» va en `EMAIL_WEBHOOK_SECRET`.
+
+## Mutaciones comprobadas (BE-07-011-FIX)
+
+Son 7. Cada cambio, aplicado por separado, hace fallar al menos un test:
+
+- **Webhook, Q-2** (3): medir `data.created_at`; filtro que captura todo; `503` a un aviso reciente ya atendido.
+- **`429` del Gateway, Q-3** (4): no descartar el cuerpo; descartarlo sin tope; cerrar siempre la conexión; contar solo los `POST`. Node ya lee lo que falte del cuerpo al responder; lo que añade `discardUnusedBody` es el tope.
 
 ## Mutaciones comprobadas (BE-07-011)
 

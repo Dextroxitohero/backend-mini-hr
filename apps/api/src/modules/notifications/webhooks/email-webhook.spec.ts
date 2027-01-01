@@ -15,6 +15,7 @@ import type {
 } from '@app/notifications';
 import { ApiModule } from '../../../api.module';
 import { configureHttpApp } from '../../../http-app';
+import { HandleEmailEventUseCase } from './handle-email-event.use-case';
 import { WebhookRejectionLog } from './webhook-rejection-log';
 
 const KEY = randomBytes(24);
@@ -457,6 +458,15 @@ describe('POST /webhooks/email-provider', () => {
       expect([...events.keys]).toEqual(['resend/msg_repetido']);
     });
 
+    it('un aviso reciente ya atendido da 204, aunque su mensaje ya no aparezca (Q-2)', async () => {
+      const body = eventBody('email.delivered', {}, ago(0));
+      const headers = signatureHeaders(body);
+      expect((await post(body, headers)).status).toBe(204);
+      store.rows = [];
+      expect((await post(body, headers)).status).toBe(204);
+      expect(logged()).toEqual(['applied', 'repeated']);
+    });
+
     it('dos copias a la vez solo cambian el estado una vez', async () => {
       const body = eventBody();
       const headers = signatureHeaders(body);
@@ -658,6 +668,18 @@ describe('POST /webhooks/email-provider', () => {
         expect((await post(body, headers)).status).toBe(204);
       });
 
+      it.each<[string, string, string, number]>([
+        ['aviso reciente de un correo antiguo', at(0), at(60 * MINUTE), 503],
+        ['aviso antiguo de un correo reciente', at(60 * MINUTE), at(0), 204],
+      ])(
+        'cuenta la hora del aviso, no data.created_at (Q-2): %s',
+        async (_name, createdAt, emailCreatedAt, status) => {
+          const data = { created_at: emailCreatedAt };
+          const body = eventBody('email.delivered', data, createdAt);
+          expect((await post(body)).status).toBe(status);
+        },
+      );
+
       it('el reintento se aplica cuando el Worker ya guardó el id', async () => {
         const body = eventBody('email.delivered', {}, at(0));
         const headers = signatureHeaders(body);
@@ -693,6 +715,21 @@ describe('POST /webhooks/email-provider', () => {
         ['tenant-a', own.idempotencyKey, expect.anything()],
       ]);
     });
+  });
+
+  it('un error inesperado da 500 y queda en error, no en debug (Q-2)', async () => {
+    jest
+      .spyOn(app.get(HandleEmailEventUseCase, { strict: false }), 'execute')
+      .mockRejectedValueOnce(new TypeError('fallo sintético'));
+    const res = await post(eventBody());
+    expect(res.status).toBe(500);
+    expect(JSON.parse(res.text)).toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    });
+    const failures = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(({ msg }) => msg === 'request failed');
+    expect(failures).toMatchObject([{ level: 'error', status: 500 }]);
   });
 
   it('el log solo lleva el id del aviso, su tipo y el resultado', async () => {

@@ -86,6 +86,16 @@ Después de encolar se descartan el job sustituido y su entrada de la DLQ: un `r
 
 Hasta entonces no hay que hacer `replay` de esa entrada. Si también fallan los tres intentos del Worker, queda un `error` en el log («No se pudo descartar el envío anterior») y hay que descartarla a mano.
 
+**Caso sin resolver, requisito de la conciliación de DB-07 (Q-1 de BE-07-011):** un reintento puede repetir un correo ya enviado si coinciden tres cosas:
+
+1. Al reintentar se pierde la respuesta de Redis y tampoco se puede leer la cola: el mensaje queda `failed` (`enqueue_failed`), aunque el job sí llegó.
+2. El Worker envía ese job, pero no logra guardar `sent` en ninguno de sus tres intentos. Tampoco descarta el envío de `retryOf`.
+3. Nadie vuelve a reintentar hasta que se borra el job completado (24 h). El siguiente reintento ya no lo encuentra, toma los datos de `retryOf` y envía otro correo.
+
+Hoy no puede ocurrir, porque no hay persistencia. La conciliación de DB-07 debe pasar a `sent` los mensajes cuyo job se completó, también los `enqueue_failed`, **antes** de que ese job se borre. Mientras no pueda comprobarlo, no debe permitir el reintento.
+
+El Worker no puede descartar `retryOf` por su cuenta: solo lo conoce por el registro que devuelve la escritura que falló, y el job no lo lleva. Añadirlo al job cambia su formato, el productor y `NotificationSender`. Si DB-07 opta por ello, debe admitir los jobs ya encolados sin ese dato.
+
 **Un rebote no se puede reintentar** hasta DB-07, ni siquiera uno temporal: al enviar se borra la dirección del job, y el registro solo la tiene enmascarada. Cuando exista `mensajes.direccion_destino`, el reintento podrá tomarla de ahí y los rebotes temporales volverán a ser reintentables. Mientras tanto, el módulo que envió el correo debe enviar otro.
 
 Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
