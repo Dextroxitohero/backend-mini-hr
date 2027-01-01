@@ -158,4 +158,73 @@ describe('JsonLogger', () => {
       err.mockRestore();
     }
   });
+
+  describe('sin credenciales en ningún texto', () => {
+    const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzaW50In0.c2ludGV0aWNv';
+
+    it('mensaje, stack, contexto y extra', () => {
+      const { logger, parsed } = setup();
+      logger.error(
+        `falló con Bearer abc123 (${JWT})`,
+        `Error: ${JWT}\n    at x`,
+        { note: JWT },
+        `Ctx ${JWT}`,
+      );
+      expect(parsed()[0]).toMatchObject({
+        msg: 'falló con Bearer [REDACTED] ([REDACTED])',
+        stack: 'Error: [REDACTED]\n    at x',
+        extra: [{ note: '[REDACTED]' }],
+        context: 'Ctx [REDACTED]',
+      });
+    });
+
+    it('msg y err de un Error, con su cause', () => {
+      const { logger, parsed } = setup();
+      logger.error(
+        new Error(`uno ${JWT}`, { cause: new Error('dos Bearer abc123') }),
+      );
+      expect(parsed()[0]).toMatchObject({
+        msg: 'uno [REDACTED]',
+        err: {
+          message: 'uno [REDACTED]',
+          cause: { message: 'dos Bearer [REDACTED]' },
+        },
+      });
+      expect(JSON.stringify(parsed())).not.toMatch(/eyJ|abc123/);
+    });
+
+    it('requestId del contexto', () => {
+      const { logger, parsed } = setup();
+      RequestContext.run({ requestId: JWT }, () => logger.log('x'));
+      expect(parsed()[0].requestId).toBe('[REDACTED]');
+    });
+  });
+
+  it('acota la longitud del mensaje', () => {
+    const { logger, parsed } = setup();
+    logger.log('a'.repeat(10_000));
+    expect(parsed()[0].msg).toMatch(/^a{8192}…\[truncado: 1808 caracteres\]$/);
+  });
+
+  it('un objeto que se reduce a texto va en msg', () => {
+    const { logger, parsed } = setup();
+    logger.log(new Date(Date.UTC(2026, 0, 1)));
+    logger.log(Buffer.from('abc'));
+    logger.log(null);
+    expect(parsed().map((e) => e.msg)).toEqual([
+      '2026-01-01T00:00:00.000Z',
+      '[Binary: 3 bytes]',
+      'null',
+    ]);
+  });
+
+  it('un getter que lanza no tumba al que registra', () => {
+    const { logger, parsed } = setup();
+    logger.log({
+      get x(): string {
+        throw new Error('no');
+      },
+    });
+    expect(parsed()[0].msg).toBe('[log no serializable]');
+  });
 });

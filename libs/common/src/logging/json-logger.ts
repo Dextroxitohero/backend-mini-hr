@@ -1,6 +1,7 @@
 import type { LoggerService, LogLevel } from '@nestjs/common';
 import { RequestContext } from '../http/request-context';
 import { redact } from './redact';
+import { redactText } from './redact-text';
 
 export type { LogLevel };
 
@@ -42,7 +43,8 @@ function defaultWrite(line: string, level: LogLevel): void {
  * Logger estructurado: una línea JSON por evento con `time` (UTC), `level`,
  * `service`, `context`, `requestId` (si hay petición o job en curso),
  * `tenantId` (si el contexto lo define, p. ej. en jobs) y `msg`.
- * Los objetos se registran con claves sensibles redactadas.
+ * Los objetos se registran con claves sensibles redactadas, y todos los textos
+ * (mensaje, stack, contexto) sin credenciales y con longitud acotada.
  */
 export class JsonLogger implements LoggerService {
   private levels: Set<LogLevel>;
@@ -100,35 +102,49 @@ export class JsonLogger implements LoggerService {
       level: OUTPUT_LEVEL[level],
       service: this.options.service,
     };
-    if (context) entry.context = context;
-    const ctx = RequestContext.current();
-    if (ctx?.requestId) entry.requestId = ctx.requestId;
-    // Solo si el contexto lo define (jobs del Worker): `null` = sin tenant.
-    if (ctx && ctx.tenantId !== undefined) entry.tenantId = ctx.tenantId;
-
-    if (message instanceof Error) {
-      entry.msg = message.message;
-      entry.err = redact(message);
-    } else if (message !== null && typeof message === 'object') {
-      Object.assign(entry, redact(message) as Record<string, unknown>);
-    } else {
-      entry.msg = String(message);
-    }
-    if (stack) entry.stack = stack;
-    if (rest.length > 0) entry.extra = redact(rest);
-
-    this.write(safeStringify(entry), level);
+    const line = stringifyEntry(entry, () => {
+      if (context) entry.context = redactText(context);
+      const ctx = RequestContext.current();
+      if (ctx?.requestId) entry.requestId = redactText(ctx.requestId);
+      // Solo si el contexto lo define (jobs del Worker): `null` = sin tenant.
+      if (ctx && ctx.tenantId !== undefined) entry.tenantId = ctx.tenantId;
+      addMessage(entry, message);
+      if (stack) entry.stack = redactText(stack);
+      if (rest.length > 0) entry.extra = redact(rest);
+    });
+    this.write(line, level);
   }
 }
 
-function safeStringify(entry: Record<string, unknown>): string {
+function addMessage(entry: Record<string, unknown>, message: unknown): void {
+  if (message instanceof Error) {
+    entry.msg = redactText(message.message);
+    entry.err = redact(message);
+    return;
+  }
+  const safe =
+    message !== null && typeof message === 'object'
+      ? redact(message)
+      : redactText(String(message));
+  // Un objeto puede quedar en texto (Date, binario, `toJSON`).
+  if (typeof safe === 'object') Object.assign(entry, safe);
+  else entry.msg = safe;
+}
+
+/** Completa y serializa la línea; si algún valor lanza, la reemplaza. */
+function stringifyEntry(
+  entry: Record<string, unknown>,
+  fill: () => void,
+): string {
+  const { time, level, service } = entry;
   try {
+    fill();
     return JSON.stringify(entry);
   } catch {
     return JSON.stringify({
-      time: entry.time,
-      level: entry.level,
-      service: entry.service,
+      time,
+      level,
+      service,
       msg: '[log no serializable]',
     });
   }
