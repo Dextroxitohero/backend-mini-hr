@@ -195,6 +195,7 @@ describe('Gateway: keep-alive con el cuerpo a medio subir (BE-01-FIX-08/09/10)',
       GATEWAY_PROXY_TIMEOUT_MS: PROXY_TIMEOUT_MS,
       GATEWAY_MAX_BODY_BYTES: MAX_BODY_BYTES,
       GATEWAY_TRUSTED_PROXY_HOPS: 0,
+      GATEWAY_WEBHOOK_RATE_LIMIT: 600,
     };
     const moduleRef = await Test.createTestingModule({
       imports: [GatewayModule.forRoot(config)],

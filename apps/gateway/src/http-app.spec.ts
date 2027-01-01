@@ -76,6 +76,7 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
   async function start(
     nodeEnv: NodeEnv = 'test',
     trustedHops = 0,
+    webhookLimit = 600,
   ): Promise<string> {
     received = [];
     bodies = [];
@@ -96,6 +97,7 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
       GATEWAY_PROXY_TIMEOUT_MS: 2000,
       GATEWAY_MAX_BODY_BYTES: 1024,
       GATEWAY_TRUSTED_PROXY_HOPS: trustedHops,
+      GATEWAY_WEBHOOK_RATE_LIMIT: webhookLimit,
     };
     const moduleRef = await Test.createTestingModule({
       imports: [GatewayModule.forRoot(config)],
@@ -207,6 +209,56 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
     expect(received[0]).toMatchObject(signature);
     expect(received[0]).not.toHaveProperty('x-mini-hr-user');
     expect(Buffer.concat(bodies)).toEqual(body);
+  });
+
+  describe('límite del webhook por IP (L-5 de BE-07-005)', () => {
+    const WEBHOOK = '/webhooks/email-provider';
+    const from = (ip: string) => ({ 'x-forwarded-for': ip });
+
+    it('por encima del límite: 429 con envelope y Retry-After, sin llegar a la API', async () => {
+      reply = { status: 204, headers: {}, body: '' };
+      const base = await start('production', 0, 3);
+      const statuses: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const res = await send(`${base}${WEBHOOK}`, {}, Buffer.from('{}'));
+        statuses.push(res.status);
+      }
+      // La query y otra cabecera de IP no dan otra cuenta.
+      const res = await send(
+        `${base}${WEBHOOK}?x=1`,
+        { ...from('198.51.100.9'), 'x-request-id': 'req-sintetico' },
+        Buffer.from('{}'),
+      );
+      expect(statuses).toEqual([204, 204, 204]);
+      expect(res.status).toBe(429);
+      expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+      expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(60);
+      expect(JSON.parse(res.body)).toMatchObject({
+        error: { code: 'RATE_LIMITED', requestId: 'req-sintetico' },
+      });
+      expect(received).toHaveLength(3);
+    });
+
+    it('cada IP tiene su cuenta, según los saltos de confianza', async () => {
+      const base = await start('test', 1, 1);
+      const status = async (ip: string) =>
+        (await send(`${base}${WEBHOOK}`, from(ip), Buffer.from('{}'))).status;
+      expect(await status('198.51.100.1')).toBe(200);
+      expect(await status('198.51.100.1')).toBe(429);
+      expect(await status('198.51.100.2')).toBe(200);
+    });
+
+    it('no afecta a las demás rutas', async () => {
+      const base = await start('test', 0, 1);
+      for (let i = 0; i < 3; i++) {
+        expect((await send(`${base}/api/v1/permissions`)).status).toBe(200);
+        expect((await send(`${base}/health`)).status).toBe(200);
+      }
+      const body = Buffer.from('{}');
+      expect((await send(`${base}${WEBHOOK}`, {}, body)).status).toBe(200);
+      expect((await send(`${base}${WEBHOOK}`, {}, body)).status).toBe(429);
+      expect((await send(`${base}/api/v1/permissions`)).status).toBe(200);
+    });
   });
 
   it('un webhook no declarado responde 404 sin llegar a la API interna', async () => {

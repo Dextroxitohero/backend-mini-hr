@@ -66,18 +66,18 @@ Enviar un crítico con `allowed: true` es válido. Un registro guardado que desa
 
 Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webhooks/`. La firma, la interpretación de los avisos y los puertos están en `@app/notifications` (`libs/notifications/README.md`).
 
-**En runtime no cambia ningún mensaje** hasta que haya persistencia (ADR-009): un aviso firmado responde `204` como si fuera de un mensaje desconocido, y no se guarda (`unsaved-webhook-stores.ts`). Al añadir la persistencia hay que sustituir los dos adaptadores a la vez que `UnavailableMessageStore`.
+**En runtime no cambia ningún mensaje** hasta que haya persistencia (ADR-009): todo aviso firmado es de un mensaje desconocido, así que responde `503` durante 15 min y después `204`, y no se guarda (`unsaved-webhook-stores.ts`). Al añadir la persistencia hay que sustituir los dos adaptadores a la vez que `UnavailableMessageStore`.
 
 ### Orden de las comprobaciones
 
-| Paso | Respuesta                                                                                                                 |
-| ---- | ------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Cuerpo de más de 64 KiB: `413`. Comprimido: `415`                                                                         |
-| 2    | Sin `EMAIL_WEBHOOK_SECRET`: `503`, con cualquier firma                                                                    |
-| 3    | Firma ausente, inválida, caducada o futura: el mismo `401`, sin decir el motivo                                           |
-| 4    | Aviso repetido, que no cambia ningún estado, de un mensaje desconocido o con una transición no válida: `204`, sin cambios |
-| 5    | Falla el registro: `503`, y Resend lo reintenta                                                                           |
-| 6    | Cambia el estado del mensaje: `204`                                                                                       |
+| Paso | Respuesta                                                                                                                                                                           |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Cuerpo de más de 64 KiB: `413`. Comprimido: `415`                                                                                                                                   |
+| 2    | Sin `EMAIL_WEBHOOK_SECRET`: `503`, con cualquier firma                                                                                                                              |
+| 3    | Firma ausente, inválida, caducada o futura: el mismo `401`, sin decir el motivo                                                                                                     |
+| 4    | Aviso repetido, que no cambia ningún estado, de un mensaje desconocido o con una transición no válida: `204`, sin cambios. Si el mensaje es desconocido y el aviso, reciente: `503` |
+| 5    | Falla el registro: `503`, y Resend lo reintenta                                                                                                                                     |
+| 6    | Cambia el estado del mensaje: `204`                                                                                                                                                 |
 
 ### Decisiones
 
@@ -86,21 +86,44 @@ Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webh
 - **Bytes recibidos:** `useEmailWebhookRawBody` los deja en `req.body` antes que el parser JSON de Nest, y solo en esta ruta. El JSON se interpreta después de comprobar la firma. Si no llega un `Buffer`, responde `401`.
 - **Sin secreto, `503` en vez de no arrancar,** también en `production`: el resto de la API no depende de Resend, que aún no tiene cuenta (D-4). La API avisa en el log al arrancar. Con `503`, Resend reintenta durante unas 28 h y el aviso no se pierde si el secreto se configura a tiempo. Un secreto mal formado sí impide arrancar.
 - **`401` con el envelope común** (§5): es idéntico en todos los casos. El motivo solo queda en el log.
+- **Mensaje desconocido, `503` o `204` según `created_at`:** el aviso puede llegar antes de que el Worker guarde el id del proveedor. Con menos de 15 min (`UNKNOWN_MESSAGE_RETRY_MS`) responde `503` y Resend lo reintenta. Con 15 min o más, o sin un `created_at` válido, responde `204`. Uno más de 5 min en el futuro (`MAX_EVENT_CLOCK_SKEW_MS`) no es válido. En ningún caso se guarda la clave. No se usa `svix-timestamp` porque es nuevo en cada reintento: el aviso nunca sería antiguo.
+- **Límite por IP:** lo aplica el Gateway (`GATEWAY_WEBHOOK_RATE_LIMIT`, 600 por minuto por defecto). Por encima responde `429` con `Retry-After` sin llegar a la API, y Resend lo reintenta. Cada réplica lleva su cuenta, en memoria.
+- **Log de rechazos muestreado:** una línea `warn` por motivo y minuto en cada réplica; `omitted` dice cuántos se callaron desde la anterior. Los `503` de la ruta no añaden el `error` del filtro global: quien los lanza ya registró el motivo.
 - **Log:** id del aviso, tipo y resultado. De una petición rechazada, solo el resultado, porque su id no está verificado. Nunca el cuerpo, la dirección, el id del mensaje en Resend ni las cabeceras de firma.
 
-| `result`                                                       | Significado                                                            |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `applied`                                                      | El mensaje cambió de estado                                            |
-| `repeated`                                                     | Ya se había atendido                                                   |
-| `ignored_event`                                                | Ese tipo no cambia ningún estado, o no se entiende                     |
-| `unknown_message`                                              | Ningún mensaje tiene ese id del proveedor                              |
-| `invalid_transition`                                           | El estado del mensaje no admite el cambio                              |
-| `error`                                                        | Falló el registro: `503`                                               |
-| `signature_missing`, `signature_expired`, `signature_mismatch` | Firma ausente o mal formada, fuera de la ventana de 5 min, o no válida |
+| `result`                                                       | Significado                                                                  |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `applied`                                                      | El mensaje cambió de estado                                                  |
+| `repeated`                                                     | Ya se había atendido                                                         |
+| `ignored_event`                                                | Ese tipo no cambia ningún estado, o no se entiende                           |
+| `early_event`                                                  | Ningún mensaje tiene aún ese id del proveedor, y el aviso es reciente: `503` |
+| `unknown_message`                                              | Lo mismo, con un aviso antiguo o sin hora válida: `204`                      |
+| `invalid_transition`                                           | El estado del mensaje no admite el cambio                                    |
+| `error`                                                        | Falló el registro: `503`                                                     |
+| `no_secret`                                                    | Falta `EMAIL_WEBHOOK_SECRET`: `503`                                          |
+| `signature_missing`, `signature_expired`, `signature_mismatch` | Firma ausente o mal formada, fuera de la ventana de 5 min, o no válida       |
 
 ### Configurar el webhook en Resend
 
 URL `https://<gateway>/webhooks/email-provider`, con los eventos `email.delivered`, `email.bounced`, `email.failed` y `email.suppressed`. El «Signing Secret» va en `EMAIL_WEBHOOK_SECRET`.
+
+## Mutaciones comprobadas (BE-07-011)
+
+Son 51, con las de `libs/notifications`, el Worker y el Gateway. Cada cambio, aplicado por separado, hace fallar al menos un test:
+
+- **Mensaje desconocido, M-1** (7): siempre `204`; siempre `503`; 15 min justos como reciente; futuro sin límite; +5 min justos como no válido; sin hora como reciente; guardar la clave con `503`.
+- **Límite del Gateway, L-5** (7): sin límite; uno de más; una cuenta común; aplicarlo a todas las rutas; sin `Retry-After`; memoria sin tope; IPv6 completa en vez del /64.
+- **Log de rechazos, L-5** (3): sin muestreo; callar siempre; dejar el `error` del filtro global.
+- **Replay tras un descarte fallido, F-1** (3): no descartar `retryOf`; reintentar aunque no se pueda descartar; Worker que lo intenta una sola vez.
+- **Reintentos solapados, F-2** (3): no comparar `failureReason`; no comprobar la clave repetida; dar por bueno su job fallido.
+- **Dirección de un correo enviado, F-6** (6): conservarla al completar; leer el estado de los datos ya borrados; repaso que la deja, o que la borra de un fallido; rebote reintentable; reintentar un job enviado.
+- **Nombres** (6): admitir U+061C, U+200E/F o U+2066–U+2069; solo caracteres invisibles; una IPv4; un dominio con emoji.
+- **Valor sobrante heredado** (1): `in` en vez de `Object.hasOwn`.
+- **L-4 de BE-07-004 y F-5** (5): error original, o su mensaje, en el log al encolar; error original al leer la cola; id en mayúsculas sin normalizar; `sentAt` con la hora actual.
+- **Firma, L-1** (3): sin distinguir mayúsculas; comparar solo 20 bytes; firmar el cuerpo pasado por UTF-8.
+- **Webhook, L-2** (2): guardar la clave solo si el mensaje cambió; leer en crudo todo `/webhooks*`.
+- **Preferencias, L-1 a L-3 de BE-07-006** (3): repetida con otro valor; máximo excluido; ignorar el canal.
+- **Matriz** (2): cuota reintentable; `jobId` sin el tenant.
 
 ## Mutaciones comprobadas (BE-07-005)
 
@@ -115,7 +138,7 @@ Son 78. Cada cambio, aplicado por separado, hace fallar al menos un test:
 - **Tamaño y bytes** (7): sin raw body; en todas las rutas; un byte más de límite; límite por defecto de Express; descomprimir; distinguir mayúsculas o la barra final.
 - **Evento repetido** (6): no consultar; no guardar; guardar por mensaje; guardar antes de aplicar; guardar uno desconocido; fallo del registro como `204`.
 - **Transición inválida** (5): `delivered` desde cualquier estado; `failed` desde `delivered`, o solo desde `sent`; hora de recepción en vez de la del aviso; hora sin zona.
-- **Rebote y tipo de evento** (10): siempre o nunca reintentable; por contenido, con secretos o de plantilla desconocida reintentable; `409` al reintentarlo; `complained` o `delivery_delayed` como fallo; `failed` reintentable; JSON roto que lanza.
+- **Rebote y tipo de evento** (10, comprobadas entonces): siempre o nunca reintentable; por contenido, con secretos o de plantilla desconocida reintentable; `409` al reintentarlo; `complained` o `delivery_delayed` como fallo; `failed` reintentable; JSON roto que lanza. Desde BE-07-011 ningún rebote es reintentable.
 - **Mensaje desconocido y tenant** (2): tomar el tenant del cuerpo; buscar con otro proveedor.
 - **Log** (5): cuerpo; id del proveedor; error original; tipo sin comprobar; id sin verificar.
 - **Runtime** (2): `503`; dar todo por repetido.

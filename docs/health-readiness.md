@@ -17,8 +17,8 @@ Contrato público: `contracts/API.md` §8 (repo de specs). Implementación: BE-0
 Reglas comunes:
 
 - Sin autenticación y sin versión: **no** llevan `/api/v1` (en la API interna se excluyen del
-  prefijo en `apps/api/src/openapi/api-version.ts`). El proxy del Gateway solo reenvía `/api/v1/*`,
-  así que `/health` y `/ready` de la API interna **no** son alcanzables desde fuera a través del
+  prefijo en `apps/api/src/openapi/api-version.ts`). El proxy del Gateway solo reenvía `/api/v1/*` y
+  la ruta exacta del webhook declarado (`/webhooks/email-provider`), así que `/health` y `/ready` de la API interna **no** son alcanzables desde fuera a través del
   Gateway.
 - Todas las respuestas llevan `X-Request-Id` (middleware de `libs/common`): el del cliente si es
   válido; si no, uno nuevo. El Gateway lo reenvía a `GET /ready` de la API para correlacionar logs.

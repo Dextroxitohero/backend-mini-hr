@@ -206,6 +206,19 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
       expect(back.body).toEqual(allExcept('invitation'));
     });
 
+    it('PUT acepta todas las combinaciones a la vez, como las devuelve el GET (L-2)', async () => {
+      const items = [
+        setting('otp', true),
+        setting('password-recovery', true),
+        setting('invitation'),
+        setting('welcome'),
+      ];
+      const res = await api.put({ items });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(allExcept('invitation', 'welcome'));
+      expect(store.records).toHaveLength(4);
+    });
+
     it('PUT es idempotente', async () => {
       const body = { items: [setting('welcome'), setting('invitation', true)] };
       const first = await api.put(body);
@@ -432,6 +445,11 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
       [
         'combinación repetida, aunque coincida',
         { items: [setting('welcome'), setting('welcome')] },
+        [ofItem('duplicate', undefined, 1)],
+      ],
+      [
+        'combinación repetida y contradictoria (L-1)',
+        { items: [setting('welcome', true), setting('welcome', false)] },
         [ofItem('duplicate', undefined, 1)],
       ],
       [

@@ -9,6 +9,7 @@ import type { GatewayConfig } from '@app/config';
 import { openApiGuard } from './openapi/openapi-guard';
 import { createApiProxy } from './proxy/api-proxy';
 import { unusedBodyDiscarder } from './proxy/discard-body';
+import { webhookRateLimit } from './proxy/webhook-rate-limit';
 
 /**
  * Configuración HTTP del Gateway, compartida por `main.ts` y las pruebas. El
@@ -24,6 +25,7 @@ export function configureHttpApp(
     | 'GATEWAY_PROXY_TIMEOUT_MS'
     | 'GATEWAY_MAX_BODY_BYTES'
     | 'GATEWAY_TRUSTED_PROXY_HOPS'
+    | 'GATEWAY_WEBHOOK_RATE_LIMIT'
   >,
   logger: LoggerService,
 ): void {
@@ -39,6 +41,13 @@ export function configureHttpApp(
   // /api/v1/openapi.json lo sirve la API interna vía el proxy; en producción
   // el Gateway lo corta antes de reenviarlo (BE-01-005, D-API-3).
   app.use(openApiGuard(config.NODE_ENV, config.GATEWAY_MAX_BODY_BYTES));
+  // Antes del proxy: un webhook por encima del límite no llega a la API.
+  app.use(
+    webhookRateLimit({
+      perMinute: config.GATEWAY_WEBHOOK_RATE_LIMIT,
+      maxBodyBytes: config.GATEWAY_MAX_BODY_BYTES,
+    }),
+  );
   // /api/v1/* (BE-01-003) y los webhooks declarados (BE-07-005) -> API interna.
   // El resto sigue a Nest.
   app.use(

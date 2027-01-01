@@ -7,7 +7,6 @@ import {
   CodeTemplateRenderer,
   EMAIL_TEMPLATE_VERSIONS,
   isTemplateSecret,
-  carriesSecrets,
 } from './email-templates';
 import type { EmailTemplateCode } from './email-templates';
 import type {
@@ -62,7 +61,36 @@ const ADDRESSES = [
   '／／malo',
   'malo\u200b.\u2060com',
   'malo.c\u00adom',
+  // IPv4 y dominios con emoji (L-1 de BE-07-004).
+  '192.168.1.1/login',
+  'Entra en 10.0.0.1',
+  '１９２．168。1｡1',
+  '192.\u200b168.1.1',
+  '💩.la',
+  '❤️.ws/x',
+  '👍🏽.la',
+  '🇲🇽.la',
 ];
+
+/** Se ven como un nombre vacío (L-4). */
+const BLANKS = [
+  '',
+  '   ',
+  '\u200b',
+  '\u2060\u200d',
+  '\u3164',
+  '\u115f\u1160',
+  '\uffa0',
+  ' \u00ad\ufeff ',
+  '...',
+  '💩',
+];
+
+/** Marcas que cambian la dirección del texto (L-3 y L-4). */
+const DIRECTION_MARKS = [
+  0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066,
+  0x2067, 0x2068, 0x2069,
+].map((code) => String.fromCodePoint(code));
 
 const renderer = new CodeTemplateRenderer();
 
@@ -330,6 +358,18 @@ describe('CodeTemplateRenderer', () => {
       }
     });
 
+    it.each(
+      (['variables', 'secrets'] as const).flatMap((group) =>
+        ['toString', 'constructor', 'hasOwnProperty'].map((extra) => ({
+          group,
+          extra,
+        })),
+      ),
+    )('un sobrante llamado $extra en $group se rechaza', ({ group, extra }) => {
+      const error = failure(build('otp', { [group]: { [extra]: 'x' } }));
+      expect(error.message).toContain(`(sobra un valor en ${group})`);
+    });
+
     it('un nombre heredado no cuenta como presente', () => {
       const request = build('otp', { variables: { [NAME]: undefined } });
       const variables = Object.create({ [NAME]: 'Ana' }) as Record<
@@ -349,10 +389,15 @@ describe('CodeTemplateRenderer', () => {
           ['separador de línea', 'Ana\u2028x'],
           ['separador de párrafo', 'Ana\u2029x'],
           ['nulo', 'Ana\0x'],
-          ['cambio de dirección', 'Ana\u202ex'],
+          ...DIRECTION_MARKS.map((mark) => [
+            `U+${mark.codePointAt(0)!.toString(16).padStart(4, '0')}`,
+            `Ana${mark}x`,
+          ]),
           ['sustituto suelto', 'Ana\ud800x'],
-          ['vacío', ''],
-          ['espacios', '   '],
+          ...BLANKS.map((blank) => [
+            `sin texto visible ${JSON.stringify(blank)}`,
+            blank,
+          ]),
           ['largo', 'x'.repeat(121)],
           ...ADDRESSES.map((address) => ['dirección', address]),
           ['no textual', 1],
@@ -375,6 +420,12 @@ describe('CodeTemplateRenderer', () => {
       'J.R.R. Tolkien',
       'Acero, S.A. de C.V.',
       'Grupo 3.5',
+      'Versión 1.2.3',
+      'Norma 1.2.3-4',
+      'Café ☕ Ana',
+      '24/7',
+      // ZWNJ dentro de un nombre persa: invisible, pero no está solo.
+      'علی\u200cرضا',
       'Altas/Bajas',
       'Continuará...sí',
     ])('acepta el nombre %s', (firstName) => {
@@ -420,18 +471,5 @@ describe('CodeTemplateRenderer', () => {
       jest.restoreAllMocks();
     }
     expect(calls).toBe(0);
-  });
-});
-
-describe('carriesSecrets', () => {
-  it.each([
-    ['otp', 1, true],
-    ['invitation', 1, true],
-    ['password-recovery', 1, true],
-    ['welcome', 1, false],
-    ['welcome', 99, true],
-    ['desconocida', 1, true],
-  ])('%s@%i: %s', (code, version, expected) => {
-    expect(carriesSecrets(code, version)).toBe(expected);
   });
 });

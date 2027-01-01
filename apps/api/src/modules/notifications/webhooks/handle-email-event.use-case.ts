@@ -5,7 +5,6 @@ import {
   ProcessedEventStore,
   ProviderMessageLocator,
   RESEND_PROVIDER,
-  carriesSecrets,
   parseResendEvent,
   toDelivered,
   toUndelivered,
@@ -14,27 +13,38 @@ import type {
   DeliveryEvent,
   DeliveryOutcome,
   MessageTransition,
-  NotificationMessageRecord,
 } from '@app/notifications';
+
+/**
+ * El Worker guarda el id del proveedor después de enviar, así que un aviso puede
+ * adelantarse. Durante este plazo desde `created_at`, un mensaje desconocido
+ * responde 503 para que Resend lo reintente.
+ */
+export const UNKNOWN_MESSAGE_RETRY_MS = 15 * 60_000;
+/** Un `created_at` más adelantado que esto no es creíble. */
+export const MAX_EVENT_CLOCK_SKEW_MS = 5 * 60_000;
 
 /**
  * - `applied`: el mensaje cambió de estado.
  * - `repeated`: el aviso ya se había atendido.
  * - `ignored_event`: su tipo no cambia ningún estado, o no se entiende.
- * - `unknown_message`: ningún mensaje tiene ese id del proveedor.
+ * - `early_event`: ningún mensaje tiene ese id del proveedor, pero el aviso es
+ *   reciente: 503.
+ * - `unknown_message`: lo mismo, con un aviso antiguo o sin hora válida.
  * - `invalid_transition`: el estado del mensaje no admite el cambio.
  */
 type EventResult =
   | 'applied'
   | 'repeated'
   | 'ignored_event'
+  | 'early_event'
   | 'unknown_message'
   | 'invalid_transition';
 
 /**
- * Aplica un aviso de Resend con la firma ya verificada. Nada de esto es un error
- * para el proveedor; solo lo es un fallo del registro, que responde 503 para que
- * lo reintente.
+ * Aplica un aviso de Resend con la firma ya verificada. Responde 503, para que el
+ * proveedor lo reintente, si falla el registro o si el aviso se adelantó a su
+ * mensaje. Lo demás no es un error para él.
  */
 @Injectable()
 export class HandleEmailEventUseCase {
@@ -47,11 +57,12 @@ export class HandleEmailEventUseCase {
   ) {}
 
   async execute(eventId: string, body: Buffer): Promise<void> {
-    const event = parseResendEvent(body, new Date());
+    const now = new Date();
+    const event = parseResendEvent(body, now);
     const { type } = event;
     let result: EventResult;
     try {
-      result = await this.apply(eventId, event);
+      result = await this.apply(eventId, event, now);
     } catch {
       // Sin el error original: el del registro puede llevar datos del mensaje.
       this.logger.error({
@@ -63,6 +74,7 @@ export class HandleEmailEventUseCase {
       throw new AppException('SERVICE_UNAVAILABLE');
     }
     this.logger.log({ msg: 'Aviso de correo', eventId, type, result });
+    if (result === 'early_event') throw new AppException('SERVICE_UNAVAILABLE');
   }
 
   /**
@@ -72,7 +84,8 @@ export class HandleEmailEventUseCase {
    */
   private async apply(
     eventId: string,
-    { outcome, providerMessageId }: DeliveryEvent,
+    { outcome, providerMessageId, createdAt }: DeliveryEvent,
+    now: Date,
   ): Promise<EventResult> {
     if (!outcome || providerMessageId === null) return 'ignored_event';
     if (await this.events.has(RESEND_PROVIDER, eventId)) return 'repeated';
@@ -81,29 +94,34 @@ export class HandleEmailEventUseCase {
       RESEND_PROVIDER,
       providerMessageId,
     );
-    // No se guarda: si el aviso se adelantó al registro del envío, se puede
-    // repetir desde el panel de Resend.
-    if (!message) return 'unknown_message';
+    // No se guarda en ningún caso: el reintento, o una repetición manual desde
+    // el panel de Resend, debe poder aplicarse.
+    if (!message) {
+      return isRecent(createdAt, now) ? 'early_event' : 'unknown_message';
+    }
 
     const changed = await this.messages.transition(
       message.tenantId,
       message.idempotencyKey,
-      transitionFor(outcome, message),
+      transitionFor(outcome),
     );
     await this.events.add(RESEND_PROVIDER, eventId);
     return changed ? 'applied' : 'invalid_transition';
   }
 }
 
-function transitionFor(
-  outcome: DeliveryOutcome,
-  { templateCode, templateVersion }: NotificationMessageRecord,
-): MessageTransition {
-  if (outcome.kind === 'delivered') return toDelivered(outcome.at);
-  return toUndelivered({
-    failureReason: outcome.failureReason,
-    // Sin sus secretos, ya borrados, no se puede volver a enviar.
-    retryable:
-      outcome.retryable && !carriesSecrets(templateCode, templateVersion),
-  });
+/**
+ * Mide `created_at` y no `svix-timestamp`: la hora de la firma es nueva en cada
+ * reintento, así que nunca sería antigua y el proveedor recibiría 503 siempre.
+ */
+function isRecent(createdAt: Date | null, now: Date): boolean {
+  if (!createdAt) return false;
+  const age = now.getTime() - createdAt.getTime();
+  return age < UNKNOWN_MESSAGE_RETRY_MS && age >= -MAX_EVENT_CLOCK_SKEW_MS;
+}
+
+function transitionFor(outcome: DeliveryOutcome): MessageTransition {
+  return outcome.kind === 'delivered'
+    ? toDelivered(outcome.at)
+    : toUndelivered(outcome.failureReason);
 }

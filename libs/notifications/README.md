@@ -30,7 +30,7 @@ Con `userId: null` no hay preferencias que consultar: solo es para quien aún no
 
 ## Registro de mensajes (BE-07-004)
 
-`MessageRepository` guarda solo metadatos: canal, evento, plantilla y versión, destino **enmascarado**, estado, intentos, proveedor, id externo y fechas. El tipo no tiene campo para el cuerpo, las variables, los secretos ni la dirección completa. La dirección completa sigue en el job de Redis, de donde la toma un reintento, y en la DLQ si falla (ver «Retención de la DLQ»).
+`MessageRepository` guarda solo metadatos: canal, evento, plantilla y versión, destino **enmascarado**, estado, intentos, proveedor, id externo y fechas. El tipo no tiene campo para el cuerpo, las variables, los secretos ni la dirección completa. La dirección completa solo está en el job de Redis: se borra al enviarse, y si falla sigue ahí y en la DLQ (ver «Retención de la DLQ»), de donde la toma un reintento.
 
 ```
 queued → sent → delivered
@@ -63,7 +63,8 @@ queued → failed → queued   (reintento manual, si retryable)
 
 - su estado no lo permite, u otro reintento se adelantó;
 - el job ya no está en la cola (los fallidos se conservan 14 días, o `EMAIL_DLQ_RETENTION_DAYS` si es menos);
-- su job no falló: aún puede enviarse, o ya se envió. Si rebotó sí se admite, mientras el job completado se conserve (24 h);
+- su job no falló: aún puede enviarse, o ya se envió;
+- rebotó: su job terminó bien y ya no conserva la dirección;
 - llevaba secretos: hay que pedir otro código o enlace;
 - sus datos ya no valen para la plantilla, o el usuario desactivó ese tipo después.
 
@@ -76,7 +77,16 @@ La clave nueva se guarda en el registro **antes** de encolar y no se deshace, as
 
 El siguiente reintento de un `enqueue_failed` busca primero el job de esa clave. Si existe, no encola otro: `CONFLICT`, salvo que haya fallado. Si no existe, toma los datos del job de `retryOf` y repite la misma clave; BullMQ no crea dos jobs con ella.
 
-Después de encolar se descartan el job sustituido y su entrada de la DLQ: un `replay` posterior falla con «El job no está en la DLQ» y no repite el correo. Si no se pudo descartar, o no se sabía si el reintento había llegado, lo repite el Worker al enviarlo. Hasta entonces no hay que hacer `replay` de esa entrada.
+**Reintentos solapados:** el mensaje solo vuelve a `queued` si conserva el motivo del fallo (`failureReason`) que leyó quien reintenta; si otro se adelantó, `CONFLICT`. Además, al repetir una clave se comprueba que su job no haya fallado ya, porque BullMQ no crearía otro y el mensaje quedaría `queued` para siempre: vuelve a `failed` (`enqueue_failed`, reintentable), responde `CONFLICT` y el siguiente reintento usa otra clave.
+
+Después de encolar se descartan el job sustituido y su entrada de la DLQ: un `replay` posterior falla con «El job no está en la DLQ» y no repite el correo. Si no se pudo descartar, o no se sabía si el reintento había llegado, se repite en dos momentos:
+
+- **Al enviarlo,** lo descarta el Worker, con tres intentos.
+- **Al volver a reintentar,** se descarta antes de sustituir `retryOf`. Si tampoco se puede, `SERVICE_UNAVAILABLE` y el mensaje no cambia: así nunca queda sin descartar un envío que `retryOf` ya no señale.
+
+Hasta entonces no hay que hacer `replay` de esa entrada. Si también fallan los tres intentos del Worker, queda un `error` en el log («No se pudo descartar el envío anterior») y hay que descartarla a mano.
+
+**Un rebote no se puede reintentar** hasta DB-07, ni siquiera uno temporal: al enviar se borra la dirección del job, y el registro solo la tiene enmascarada. Cuando exista `mensajes.direccion_destino`, el reintento podrá tomarla de ahí y los rebotes temporales volverán a ser reintentables. Mientras tanto, el módulo que envió el correo debe enviar otro.
 
 Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
 
@@ -95,24 +105,24 @@ La ruta, las respuestas y el log están en `apps/api/src/modules/notifications/R
 
 ### Qué hace cada evento de Resend
 
-| Evento                                                        | Cambio                                                    | `failureReason` | `retryable`                      |
-| ------------------------------------------------------------- | --------------------------------------------------------- | --------------- | -------------------------------- |
-| `email.delivered`                                             | `sent → delivered`                                        | —               | —                                |
-| `email.bounced`                                               | `queued, sent → failed`                                   | `bounced`       | Según el rebote (tabla de abajo) |
-| `email.failed`                                                | `queued, sent → failed`                                   | `rejected`      | `false`                          |
-| `email.suppressed`                                            | `queued, sent → failed`                                   | `suppressed`    | `false`                          |
-| `email.sent`                                                  | Ninguno: lo escribe el Worker al enviar                   |                 |                                  |
-| `email.delivery_delayed`                                      | Ninguno: Resend sigue intentándolo                        |                 |                                  |
-| `email.complained`                                            | Ninguno: se entregó, y el destinatario lo marcó como spam |                 |                                  |
-| `email.opened`, `email.clicked`, los demás y los desconocidos | Ninguno                                                   |                 |                                  |
+| Evento                                                        | Cambio                                                    | `failureReason` | `retryable` |
+| ------------------------------------------------------------- | --------------------------------------------------------- | --------------- | ----------- |
+| `email.delivered`                                             | `sent → delivered`                                        | —               | —           |
+| `email.bounced`                                               | `queued, sent → failed`                                   | `bounced`       | `false`     |
+| `email.failed`                                                | `queued, sent → failed`                                   | `rejected`      | `false`     |
+| `email.suppressed`                                            | `queued, sent → failed`                                   | `suppressed`    | `false`     |
+| `email.sent`                                                  | Ninguno: lo escribe el Worker al enviar                   |                 |             |
+| `email.delivery_delayed`                                      | Ninguno: Resend sigue intentándolo                        |                 |             |
+| `email.complained`                                            | Ninguno: se entregó, y el destinatario lo marcó como spam |                 |             |
+| `email.opened`, `email.clicked`, los demás y los desconocidos | Ninguno                                                   |                 |             |
 
-| `bounce.type`                      | `bounce.subType`                                           | `retryable`                                 |
-| ---------------------------------- | ---------------------------------------------------------- | ------------------------------------------- |
-| `Transient` (o `Temporary`)        | `MessageTooLarge`, `ContentRejected`, `AttachmentRejected` | `false`: el mismo correo volvería a rebotar |
-| `Transient` (o `Temporary`)        | Otro                                                       | `true`                                      |
-| `Permanent`, `Undetermined` u otro | Cualquiera                                                 | `false`                                     |
+Ningún fallo avisado por el proveedor es reintentable, tampoco un rebote temporal: el correo salió, así que su dirección ya se borró del job (ver «Reintento»).
 
-Si la plantilla lleva secretos, `retryable` siempre es `false`: ya se borraron. Un cambio que la tabla no admite, como un rebote después de `delivered`, se ignora. `deliveredAt` es la hora del aviso (`created_at`), o la de recepción si no es válida.
+Un cambio que la tabla no admite, como un rebote después de `delivered`, se ignora. `deliveredAt` es la hora del aviso (`created_at`), o la de recepción si no es válida.
+
+### Cuándo ocurrió
+
+`createdAt` es el `created_at` del cuerpo firmado, igual en todos los reintentos. La hora de la firma (`svix-timestamp`) es la de cada intento, así que no sirve para saber si un aviso es antiguo.
 
 ### De qué mensaje es
 
@@ -128,7 +138,7 @@ Si la plantilla lleva secretos, `retryable` siempre es `false`: ya se borraron. 
 - **No se guardan** los avisos que no cambian ningún estado ni los de un mensaje desconocido.
 - **Retención:** el adaptador debe conservarlos al menos 28 h, lo que duran los reintentos de Resend. Una repetición manual posterior tampoco cambia nada si el estado ya no lo admite.
 
-**Límite:** el Worker guarda el id del proveedor después de enviar. Si el aviso llega antes, o esa escritura falló, el mensaje es desconocido: responde `204`, Resend no lo reintenta y el mensaje queda `sent`. Se puede repetir a mano desde su panel.
+**Aviso adelantado:** el Worker guarda el id del proveedor después de enviar. Si el aviso llega antes, el mensaje aún es desconocido: durante los 15 min siguientes a `created_at` responde `503` y Resend lo reintenta. Después responde `204`, y se puede repetir a mano desde su panel. Si la escritura del Worker falló, el mensaje nunca se encuentra.
 
 ## Alerta de Worker caído
 
@@ -190,6 +200,8 @@ Un `replay` conserva la fecha original: pasado el plazo falla con `expired` y ha
 
 ### Cuánto tiempo están los secretos en Redis
 
+De un job enviado solo queda su clave, para deduplicar durante 24 h: la dirección, las variables y los secretos se borran a la vez, con los mismos plazos de esta sección.
+
 Los secretos nunca se copian a la DLQ. Del job se borran al completarse o fallar definitivamente, con tres intentos (esperas de 250 ms y 1 s). Lo que quede lo borra `EmailSecretsSweeper`, que repasa la cola al arrancar el Worker y cada minuto; la conciliación de la DLQ limpia además los jobs fallidos.
 
 | Situación                                                        | Plazo máximo                                                                                        |
@@ -209,8 +221,8 @@ Un `replay` de un correo que tenía secretos falla con `not_replayable`, o con `
 
 Una entrada de `email.dlq` lleva la dirección completa y las variables (nombres), sin secretos. Se conserva `EMAIL_DLQ_RETENTION_DAYS`: 14 días por defecto, de 1 a 30, contados desde el fallo.
 
-- **Quién la borra:** la conciliación de la DLQ, que se ejecuta al arrancar el Worker y cada 5 min. No es un TTL de Redis: dejaría el id en la lista de la cola.
-- **El job fallido original** se quita también al vencer ese plazo; si no, la conciliación volvería a copiarlo a la DLQ. Si hay más de 1000 fallidos, puede tardar varios barridos.
+- **Quién la borra:** la conciliación de la DLQ, que se ejecuta cada 5 min. Al arrancar un Worker puede no ejecutarse: si su planificación ya estaba en Redis, espera al siguiente turno, como mucho 5 min. No es un TTL de Redis: dejaría el id en la lista de la cola.
+- **El job fallido original** se quita también al vencer ese plazo; si no, la conciliación volvería a copiarlo a la DLQ. Con más de 100 vencidos hacen falta varios barridos: al quitarlos, las páginas siguientes se desplazan y se saltan jobs (con 600 vencidos, el primero quita unos 300). Las entradas de la DLQ sí se borran todas en el primero.
 - **Un `replay` que vuelve a fallar** es un fallo nuevo y empieza otro plazo.
 - **Límite:** sin ningún Worker en marcha no se borra nada hasta que arranque uno.
 
@@ -247,7 +259,7 @@ Con el adaptador nulo (`simulated: true`) el job falla sin reintentos con `provi
 | `password-recovery` | 1       | `firstName`                            | `resetUrl`      |
 
 - **Valores:** todos son obligatorios y no se admite ninguno más. Si falta, sobra o no es válido, el job falla sin reintentos con `invalid_job`; el error nombra el campo declarado, nunca un valor.
-- **Nombres:** de 1 a 120 caracteres, sin caracteres de control, saltos de línea ni cambios de dirección. Por eso el asunto siempre es una sola línea. Tampoco admiten una URL ni un dominio, que el cliente de correo podría convertir en enlace. Por eso se rechazan también una empresa llamada «Tienda.com» y una abreviatura sin espacio («Ma.Fernanda»; «Ma. Fernanda» sí vale).
+- **Nombres:** de 1 a 120 caracteres, con alguna letra o número visible, sin caracteres de control, saltos de línea ni cambios de dirección (tampoco U+061C). Por eso el asunto siempre es una sola línea. Tampoco admiten una URL, un dominio (también con emoji) ni una IPv4, que el cliente de correo podría convertir en enlace. Por eso se rechazan también una empresa llamada «Tienda.com» y una abreviatura sin espacio («Ma.Fernanda»; «Ma. Fernanda» sí vale).
 - **`otp`:** de 4 a 16 letras o dígitos ASCII. Su formato aún no está definido en las specs.
 - **Enlaces:** `https`, hasta 1000 caracteres ASCII, sin credenciales, comillas, ángulos, espacios ni barras invertidas. `loginUrl` no es secreto, así que tampoco admite `?`, `#`, `;` ni `=`, donde iría un token. Uno en la propia ruta no se detecta: `loginUrl` debe salir de la configuración del servidor, no de quien envía.
 - **Escape:** todo valor se escapa en el HTML. En el texto va tal cual.
@@ -355,6 +367,10 @@ Cada cambio hace fallar al menos un test:
 | Secreto en `variables` | Processor que junta `secrets` con `variables`; `parseEmailJob` sin los nombres de las plantillas; `resetUrl` declarado como variable                                                                                                                                                                                                                                                |
 | Correo no guardado     | Registrar el correo o las variables en el render o en el processor; devolver el correo como resultado del job                                                                                                                                                                                                                                                                       |
 | LOW de BE-07-002-FIX   | Total del repaso leído una sola vez (L-1); `{ invalid: true }` siempre nuevo, o aceptado con otros campos (L-2); `MAX_EMAIL_TTL_MS` de 48 h y margen de reloj a 0 o a 10 min (L-3)                                                                                                                                                                                                  |
+
+### BE-07-011
+
+Ver «Mutaciones comprobadas (BE-07-011)» en `apps/api/src/modules/notifications/README.md`.
 
 ### BE-07-005
 

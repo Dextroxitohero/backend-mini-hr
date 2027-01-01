@@ -398,6 +398,118 @@ describe('EmailProcessor', () => {
     });
   });
 
+  describe('matriz de reintentos (BE-07-011)', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+    const RETRIES = [5_000, 10_000, 20_000, 40_000];
+    const always = (code: EmailSendErrorCode) => () => {
+      const sender = new FakeSender();
+      sender.send.mockRejectedValue(new EmailSendError(code));
+      return sender;
+    };
+
+    interface Case {
+      readonly name: string;
+      readonly sender: () => EmailSender;
+      readonly code: EmailSendErrorCode;
+      /** Esperas entre intentos; ninguna si es definitivo al primero. */
+      readonly delays: readonly number[];
+      readonly retryable: boolean;
+      /** Cuánto pasa entre encolar y procesar. */
+      readonly elapsed?: number;
+    }
+    const CASES: Case[] = [
+      ...(
+        [
+          'network',
+          'timeout',
+          'rate_limited',
+          'provider_unavailable',
+          'in_progress',
+          'invalid_response',
+          'unexpected',
+        ] as const
+      ).map((code) => ({
+        name: `reintentable: ${code}`,
+        sender: always(code),
+        code,
+        delays: RETRIES,
+        retryable: true,
+      })),
+      ...(
+        [
+          'configuration',
+          'rejected',
+          'invalid_recipient',
+          'invalid_message',
+        ] as const
+      ).map((code) => ({
+        name: `permanente: ${code}`,
+        sender: always(code),
+        code,
+        delays: [],
+        retryable: false,
+      })),
+      {
+        name: 'cuota agotada',
+        sender: always('quota_exceeded'),
+        code: 'quota_exceeded',
+        delays: [],
+        retryable: false,
+      },
+      {
+        name: 'adaptador nulo',
+        sender: () => new NullEmailSender(),
+        code: 'provider_unavailable',
+        delays: [],
+        retryable: false,
+      },
+      {
+        name: 'caducado',
+        sender: () => new FakeSender(),
+        code: 'expired',
+        delays: [],
+        retryable: false,
+        elapsed: TTL_MS,
+      },
+    ];
+
+    describe.each([
+      ['sin secretos', welcome, true],
+      ['con secretos', otpEmail, false],
+    ])('%s', (_kind, request, repeatable) => {
+      it.each(CASES)(
+        '$name',
+        async ({ sender, code, delays, retryable, elapsed = 0 }) => {
+          const now = Date.now();
+          const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+          const { enqueue, run, messages, deadLetters } = setup(sender());
+          messages.seed(request);
+          await enqueue({ ...request, expiresAt: instant(now + TTL_MS) });
+          clock.mockReturnValue(now + elapsed);
+          const result = await run(idOf(request));
+
+          expect(result.delays).toEqual(delays);
+          expect(result.job.state).toBe('failed');
+          expect(result.job.failedReason).toMatch(new RegExp(`^${code}:`));
+          expect(deadLetters()).toHaveLength(1);
+          expect(messages.rows).toMatchObject([
+            {
+              status: 'failed',
+              failureReason: code,
+              attempts: delays.length + 1,
+              // Sin sus secretos, ya borrados, nunca se repite.
+              retryable: retryable && repeatable,
+            },
+          ]);
+          const stored = JSON.stringify([result.job, deadLetters(), lines]);
+          expect(stored).not.toContain(OTP);
+        },
+      );
+    });
+  });
+
   describe('fallos sin reintento', () => {
     it.each<EmailSendErrorCode>([
       'rejected',
@@ -766,7 +878,7 @@ describe('EmailProcessor', () => {
         Promise.reject(new Error('redis://u:clave-sintetica@h caído'));
       await expect(processor.onCompleted(job, SENT)).resolves.toBeUndefined();
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('No se pudieron borrar los secretos');
+      expect(lines[0]).toContain('No se pudieron borrar los datos');
       expect(lines[0]).not.toContain('clave-sintetica');
     });
   });
@@ -791,6 +903,17 @@ describe('EmailProcessor', () => {
           sentAt: expect.any(Date) as Date,
         },
       ]);
+    });
+
+    it('sentAt es la hora en que terminó el job, no la de la escritura (L-4)', async () => {
+      const finishedOn = Date.UTC(2026, 11, 31, 11, 59, 58, 126);
+      const { enqueue, email, processor, messages } = setup();
+      messages.seed(welcome);
+      await enqueue(welcome);
+      const job = email.jobs.get(idOf(welcome))!;
+      job.finishedOn = finishedOn;
+      await processor.onCompleted(job, SENT);
+      expect(messages.rows[0].sentAt).toEqual(new Date(finishedOn));
     });
 
     it('con un reintento pendiente sigue queued y cuenta el intento', async () => {
@@ -893,8 +1016,9 @@ describe('EmailProcessor', () => {
           { ...welcome, expiresAt: instant(Date.now() + TTL_MS) },
           { ...CONTEXT, tenantId: null },
         ),
+        updateData: () => Promise.resolve(),
       };
-      await processor.onCompleted(job as StoredJob, SENT);
+      await processor.onCompleted(job as unknown as StoredJob, SENT);
       expect(messages.transition).not.toHaveBeenCalled();
       expect(lines).toEqual([]);
     });
@@ -957,6 +1081,45 @@ describe('EmailProcessor', () => {
     });
   });
 
+  describe('job de un correo enviado (F-6)', () => {
+    it.each([
+      ['sin secretos', welcome],
+      ['con secretos', otpEmail],
+    ])(
+      '%s: no conserva la dirección ni los nombres, y deduplica igual',
+      async (_name, request) => {
+        const sender = new FakeSender();
+        const { deliver, enqueue, email, messages, producer } = setup(sender);
+        messages.seed(request);
+        const { job } = await deliver(request);
+        const stored = JSON.stringify(job);
+        for (const text of [TO, 'persona', 'Ana', 'Empresa', OTP]) {
+          expect(stored).not.toContain(text);
+        }
+        expect(job.data).toEqual(
+          wrapJobData(
+            { idempotencyKey: request.idempotencyKey, delivered: true },
+            CONTEXT,
+          ),
+        );
+        expect(messages.rows[0].status).toBe('sent');
+        await enqueue(request);
+        expect(email.jobs.size).toBe(1);
+        expect(sender.send).toHaveBeenCalledTimes(1);
+        // Un reintento no encuentra datos con los que repetirlo.
+        await expect(
+          producer.find(CONTEXT.tenantId, request.idempotencyKey),
+        ).resolves.toEqual({ failed: false, payload: null });
+      },
+    );
+
+    it('uno fallido sí la conserva, para el reintento (caso negativo)', async () => {
+      const { deliver } = setup(failing(new EmailSendError('rejected')));
+      const { job } = await deliver(welcome);
+      expect(JSON.stringify(job.data)).toContain(TO);
+    });
+  });
+
   describe('DLQ (BE-07-004-FIX)', () => {
     afterEach(() => {
       jest.restoreAllMocks();
@@ -981,6 +1144,24 @@ describe('EmailProcessor', () => {
       expect(await sweep()).toBe('[]');
       // La conciliación no la vuelve a crear.
       expect(await sweep()).toBe('[]');
+    });
+
+    it('el descarte del envío sustituido se repite si Redis falla (F-1)', async () => {
+      const { deliver, dlq, email, messages, processor } = setup(
+        failing(new EmailSendError('rejected')),
+      );
+      await deliver(welcome);
+      const retry = { ...welcome, idempotencyKey: randomUUID() };
+      messages.seed(retry);
+      Object.assign(messages.rows[0], { retryOf: welcome.idempotencyKey });
+      jest
+        .spyOn(dlq.queue, 'getJob')
+        .mockRejectedValueOnce(new Error('caído'))
+        .mockRejectedValueOnce(new Error('caído'));
+      await deliver(retry);
+      await expect(
+        processor.deadLetter.replay(idOf(welcome), email.queue),
+      ).rejects.toThrow('no está en la DLQ');
     });
 
     it.each([

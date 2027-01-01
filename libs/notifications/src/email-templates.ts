@@ -11,7 +11,7 @@ type Rules = Readonly<Record<string, Rule>>;
 
 /** Controles, saltos de línea, sustitutos sueltos y cambios de dirección. */
 const UNSAFE_TEXT =
-  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 /** ASCII visible sin comillas, ángulos, acento grave ni barra invertida. */
 const HTTPS_URL = /^https:\/\/(?:(?!["'<>\\`])[\x21-\x7e])+$/;
 const OTP = /^[A-Za-z0-9]{4,16}$/;
@@ -20,24 +20,30 @@ const MAX_URL_LENGTH = 1_000;
 
 /** Caracteres que no se ven y podrían partir un dominio. */
 const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
-/** `//` de una URL, o un dominio: un punto entre letras o dígitos y 2+ letras. */
-const ADDRESS = /\/\/|[\p{L}\p{M}\p{N}][.\u3002]\p{L}[\p{L}\p{M}]/u;
+/**
+ * `//` de una URL; un dominio: un punto entre una letra, dígito o símbolo (los
+ * hay con emoji) y 2+ letras; o una IPv4: cuatro números separados por puntos.
+ */
+const ADDRESS =
+  /\/\/|[\p{L}\p{M}\p{N}\p{S}][.\u3002]\p{L}[\p{L}\p{M}]|\p{Nd}(?:[.\u3002]\p{Nd}+){3}/u;
+
+/** Lo que se ve de un texto. NFKC iguala los puntos y barras de otros anchos. */
+const visibleText = (value: string): string =>
+  value.normalize('NFKC').replace(INVISIBLE, '');
 
 /**
+ * Nombre de persona o empresa, con alguna letra o número que se vea.
+ *
  * Muchos clientes de correo convierten en enlace una dirección escrita como
- * texto: quien controle un nombre podría usar el correo para phishing. NFKC
- * iguala los puntos y barras de otros anchos. También rechaza una abreviatura
- * sin espacio («Ma.Fernanda»): no se distingue de un dominio.
+ * texto: quien controle un nombre podría usar el correo para phishing. También
+ * rechaza una abreviatura sin espacio («Ma.Fernanda»): no se distingue de un
+ * dominio.
  */
-const hasAddress = (value: string): boolean =>
-  ADDRESS.test(value.normalize('NFKC').replace(INVISIBLE, ''));
-
-/** Nombre de persona o empresa. */
-const name: Rule = (value) =>
-  value.trim() !== '' &&
-  value.length <= MAX_NAME_LENGTH &&
-  !UNSAFE_TEXT.test(value) &&
-  !hasAddress(value);
+const name: Rule = (value) => {
+  if (value.length > MAX_NAME_LENGTH || UNSAFE_TEXT.test(value)) return false;
+  const visible = visibleText(value);
+  return /[\p{L}\p{N}]/u.test(visible) && !ADDRESS.test(visible);
+};
 
 const otpCode: Rule = (value) => OTP.test(value);
 
@@ -187,15 +193,6 @@ const SECRET_NAMES = new Set(
 /** ¿Alguna plantilla declara este nombre como secreto? */
 export function isTemplateSecret(variable: string): boolean {
   return SECRET_NAMES.has(variable);
-}
-
-/**
- * ¿Lleva secretos un correo de esta plantilla? Se borran al enviarlo, así que no
- * se puede repetir. Una plantilla desconocida cuenta como que sí.
- */
-export function carriesSecrets(code: string, version: number): boolean {
-  const template = REGISTRY.get(`${code}@${version}`);
-  return !template || Object.keys(template.secrets).length > 0;
 }
 
 /** El error nombra el campo declarado; nunca un valor ni un nombre ajeno. */

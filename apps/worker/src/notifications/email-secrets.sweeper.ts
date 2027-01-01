@@ -9,7 +9,7 @@ import type { Job, Queue } from 'bullmq';
 import { RequestContext } from '@app/common';
 import { EMAIL_QUEUE, isEmailJobExpired } from '@app/notifications';
 import { sanitizeError } from '@app/queue';
-import { removeSecrets } from './remove-secrets';
+import { removeDeliveredEmail, removeSecrets } from './remove-secrets';
 
 /** Cada cuánto se repasa la cola. */
 export const SECRETS_SWEEP_INTERVAL_MS = 60_000;
@@ -24,8 +24,8 @@ const PENDING = ['waiting', 'prioritized', 'delayed'] as const;
 /**
  * Borra de la cola `email` los secretos que ya no hacen falta y siguen ahí: los
  * de jobs terminados cuyo borrado no llegó a hacerse (caída del Worker o fallo
- * de Redis) y los de jobs pendientes ya caducados. Se ejecuta al arrancar y
- * cada minuto. Varias réplicas pueden coincidir: el borrado es idempotente.
+ * de Redis) y los de jobs pendientes ya caducados. De los enviados borra también
+ * la dirección y las variables. Se ejecuta al arrancar y cada minuto. Varias réplicas pueden coincidir: el borrado es idempotente.
  *
  * El primer repaso recorre todos los jobs terminados; los siguientes, solo los
  * que terminaron desde el último repaso sin errores.
@@ -77,14 +77,18 @@ export class EmailSecretsSweeper
     try {
       for (const state of PENDING) {
         for await (const job of this.jobs(state)) {
-          if (isEmailJobExpired(job.data)) await this.clean(job, report);
+          if (isEmailJobExpired(job.data)) {
+            await this.clean(job, removeSecrets, report);
+          }
         }
       }
       for (const state of FINISHED) {
+        const remove =
+          state === 'completed' ? removeDeliveredEmail : removeSecrets;
         // De más a menos reciente.
         for await (const job of this.jobs(state)) {
           if (job.finishedOn && job.finishedOn < this.sweptUntil) break;
-          await this.clean(job, report);
+          await this.clean(job, remove, report);
         }
       }
       if (report.errors === 0 && !this.closing) {
@@ -128,11 +132,12 @@ export class EmailSecretsSweeper
 
   private async clean(
     job: Job,
+    remove: typeof removeSecrets,
     report: { cleaned: number; errors: number },
   ): Promise<void> {
     try {
       // Sin esperas: lo que falle se repite en el siguiente repaso.
-      if (await removeSecrets(job, [])) report.cleaned += 1;
+      if (await remove(job, [])) report.cleaned += 1;
     } catch {
       report.errors += 1;
     }

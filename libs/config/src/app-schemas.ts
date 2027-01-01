@@ -70,6 +70,13 @@ export const gatewayConfigSchema = {
     description:
       'Proxies de confianza delante del Gateway (balanceador de la plataforma). 0 = ignorar X-Forwarded-For del cliente.',
   }),
+  GATEWAY_WEBHOOK_RATE_LIMIT: integer({
+    min: 1,
+    max: 100_000,
+    default: 600,
+    description:
+      'Peticiones por minuto y por IP que el Gateway admite en los webhooks; por encima responde 429. Cada réplica lleva su cuenta.',
+  }),
   GATEWAY_READINESS_TIMEOUT_MS: integer({
     min: READINESS_TIMEOUT_MIN_MS,
     max: READINESS_TIMEOUT_MAX_MS,

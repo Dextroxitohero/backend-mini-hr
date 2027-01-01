@@ -172,6 +172,17 @@ export function isEmailJobExpired(data: unknown, now = Date.now()): boolean {
   }
 }
 
+/** ¿Es ya lo que deja `deliveredPayload` en un correo enviado? */
+function isDeliveredMark(payload: unknown): boolean {
+  return (
+    isObject(payload) &&
+    payload.delivered === true &&
+    typeof payload.idempotencyKey === 'string' &&
+    UUID_V4_OR_V7.test(payload.idempotencyKey) &&
+    Object.keys(payload).length === 2
+  );
+}
+
 /** ¿Es ya lo que deja `payloadWithoutSecrets` en unos datos no válidos? */
 function isInvalidMark(payload: unknown): boolean {
   return (
@@ -195,13 +206,39 @@ function payloadWithoutSecrets(payload: unknown): unknown {
   return { ...rest, secretsRemoved: true };
 }
 
+function deliveredPayload(payload: unknown): unknown {
+  if (isDeliveredMark(payload) || isInvalidMark(payload)) return payload;
+  try {
+    const { idempotencyKey } = parseEmailJob(payload);
+    return { idempotencyKey, delivered: true };
+  } catch {
+    return { invalid: true };
+  }
+}
+
 /**
  * Datos del job (sobre incluido) sin secretos, para la DLQ y para limpiar el
- * job terminado. Devuelve el mismo objeto si no había nada que quitar.
+ * job fallido. Devuelve el mismo objeto si no había nada que quitar.
  */
 export function withoutEmailSecrets(data: unknown): unknown {
-  if (!isJobEnvelope(data)) return payloadWithoutSecrets(data);
-  const payload = payloadWithoutSecrets(data.payload);
+  return mapPayload(data, payloadWithoutSecrets);
+}
+
+/**
+ * Datos de un job ya enviado (sobre incluido): solo su clave, sin la dirección,
+ * las variables ni los secretos. El job se conserva para deduplicar por su id y
+ * no se puede volver a enviar. Devuelve el mismo objeto si ya estaba limpio.
+ */
+export function withoutDeliveredEmail(data: unknown): unknown {
+  return mapPayload(data, deliveredPayload);
+}
+
+function mapPayload(
+  data: unknown,
+  clean: (payload: unknown) => unknown,
+): unknown {
+  if (!isJobEnvelope(data)) return clean(data);
+  const payload = clean(data.payload);
   return payload === data.payload
     ? data
     : { v: data.v, meta: data.meta, payload };

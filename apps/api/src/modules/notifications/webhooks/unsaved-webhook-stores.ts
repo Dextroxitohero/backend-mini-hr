@@ -7,7 +7,7 @@ import type {
 /**
  * Adaptadores de runtime mientras no haya persistencia (ADR-009): no guardan
  * nada. Ningún mensaje está registrado, así que todo aviso con firma válida es de
- * un mensaje desconocido: responde 204 y no cambia nada.
+ * un mensaje desconocido: no cambia nada y responde 503 si es reciente, o 204.
  */
 @Injectable()
 export class EmptyProviderMessageLocator implements ProviderMessageLocator {

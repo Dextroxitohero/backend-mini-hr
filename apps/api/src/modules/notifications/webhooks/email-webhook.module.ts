@@ -15,6 +15,7 @@ import {
   DiscardingProcessedEventStore,
   EmptyProviderMessageLocator,
 } from './unsaved-webhook-stores';
+import { WebhookRejectionLog } from './webhook-rejection-log';
 
 export interface EmailWebhookModuleOptions {
   /** `EMAIL_WEBHOOK_SECRET`. Sin él, la ruta responde 503. */
@@ -40,6 +41,10 @@ export class EmailWebhookModule implements OnModuleInit {
           useValue: secret ? new WebhookSignatureVerifier(secret) : null,
         },
         HandleEmailEventUseCase,
+        {
+          provide: WebhookRejectionLog,
+          useFactory: () => new WebhookRejectionLog(),
+        },
         // Sin persistencia hasta ADR-009: no guardan nada.
         {
           provide: ProviderMessageLocator,

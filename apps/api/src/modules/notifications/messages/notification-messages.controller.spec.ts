@@ -128,13 +128,14 @@ class InMemoryMessages implements MessageRepository {
   transition(
     tenantId: string,
     key: string,
-    { from, changes }: MessageTransition,
+    { from, failureReason, changes }: MessageTransition,
   ) {
     const index = this.rows.findIndex(
       (r) =>
         r.tenantId === tenantId &&
         r.idempotencyKey === key &&
-        from.includes(r.status),
+        from.includes(r.status) &&
+        (failureReason === undefined || r.failureReason === failureReason),
     );
     if (index < 0) return Promise.resolve(null);
     this.rows[index] = { ...this.rows[index], ...changes };
@@ -145,10 +146,15 @@ class InMemoryMessages implements MessageRepository {
 const store = new InMemoryMessages();
 const jobs = new Map<string, EmailJobPayload>();
 const enqueue = jest.fn<Promise<void>, [EmailJobRequest]>();
+/** Claves encoladas por un reintento: pendientes, aún no han fallado. */
+const pending = new Set<string>();
 const findPreferences = jest.fn<Promise<object[]>, []>();
 const queue: EmailJobQueue = {
   enqueue,
   find: (tenantId, key) => {
+    if (pending.has(key)) {
+      return Promise.resolve({ failed: false, payload: null });
+    }
     const payload = jobs.get(`${tenantId}/${key}`);
     return Promise.resolve(payload ? { failed: true, payload } : null);
   },
@@ -259,7 +265,11 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
   beforeEach(() => {
     store.reset();
     jobs.clear();
-    enqueue.mockReset().mockResolvedValue(undefined);
+    pending.clear();
+    enqueue.mockReset().mockImplementation(({ idempotencyKey }) => {
+      pending.add(idempotencyKey);
+      return Promise.resolve();
+    });
     findPreferences.mockReset().mockResolvedValue([]);
     context = actor();
   });
@@ -478,6 +488,7 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
       ['sent', { status: 'sent', retryable: false }],
       ['delivered', { status: 'delivered', retryable: false }],
       ['failed no reintentable', { retryable: false }],
+      ['rebotado', { retryable: false, failureReason: 'bounced' }],
     ])('409 si está %s', async (_name, state) => {
       const row = failedMessage(1, state);
       store.rows = [row];
@@ -616,6 +627,16 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
         expect(store.tenants).toEqual([]);
       },
     );
+
+    it('un id en mayúsculas es el mismo mensaje (L-4)', async () => {
+      const messageId = 'abcdef00-9dc0-41d1-9245-5ffdce74fad2';
+      const row = failedMessage(1, { id: messageId });
+      store.rows = [row];
+      keepJob(row);
+      const upper = messageId.toUpperCase();
+      expect((await api.get(upper)).body.id).toBe(messageId);
+      expect((await api.retry(upper)).status).toBe(202);
+    });
 
     it('ignora la identidad declarada en cabeceras', async () => {
       const row = failedMessage(1, { tenantId: 'tenant-b' });

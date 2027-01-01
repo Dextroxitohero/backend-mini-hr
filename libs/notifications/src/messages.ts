@@ -73,6 +73,11 @@ export type MessageChanges = Partial<MessageDelivery> &
 /** Cambio de estado y los estados desde los que se admite. */
 export interface MessageTransition {
   readonly from: readonly MessageStatus[];
+  /**
+   * Si está, el mensaje debe tener además este motivo. Distingue dos fallos de la
+   * misma clave.
+   */
+  readonly failureReason?: MessageFailureReason | null;
   readonly changes: MessageChanges;
 }
 
@@ -82,9 +87,10 @@ export interface MessageTransition {
 export abstract class MessageStatusWriter {
   /**
    * Aplica `changes` al mensaje del tenant cuyo envío actual es
-   * `idempotencyKey`, solo si su estado está en `from`. Es una única escritura
-   * condicional y devuelve el mensaje resultante, o `null` si nada coincide: un
-   * aviso repetido, o de un envío que un reintento ya sustituyó, no cambia nada.
+   * `idempotencyKey`, solo si su estado está en `from` y, si se indica, su motivo
+   * es `failureReason`. Es una única escritura condicional y devuelve el mensaje
+   * resultante, o `null` si nada coincide: un aviso repetido, o de un envío que un
+   * reintento ya sustituyó, no cambia nada.
    */
   abstract transition(
     tenantId: string,
@@ -209,23 +215,27 @@ export const toFailed = (
 
 /**
  * El proveedor avisó de que no se entregó. Conserva `attempts` y `sentAt`. No
- * cambia un `delivered`: un rebote posterior no es un cambio válido.
+ * cambia un `delivered`: un rebote posterior no es un cambio válido. Nunca es
+ * reintentable: la dirección se borró del job al enviarlo.
  */
 export const toUndelivered = (
-  failure: Pick<MessageDelivery, 'retryable'> & {
-    readonly failureReason: MessageFailureReason;
-  },
+  failureReason: MessageFailureReason,
 ): MessageTransition => ({
   from: ['queued', 'sent'],
-  changes: { ...failure, status: 'failed' },
+  changes: { failureReason, retryable: false, status: 'failed' },
 });
 
-/** Reintento manual del mismo mensaje: su clave y la del envío que sustituye. */
+/**
+ * Reintento manual del mismo mensaje: su clave y la del envío que sustituye.
+ * `failureReason` es el que leyó quien reintenta: si cambió, otro se adelantó.
+ */
 export const toRequeued = (
   keys: Pick<NotificationMessageRecord, 'idempotencyKey'> & {
     readonly retryOf: string;
   },
+  failureReason: MessageFailureReason | null,
 ): MessageTransition => ({
   from: ['failed'],
+  failureReason,
   changes: { ...QUEUED_DELIVERY, ...keys },
 });

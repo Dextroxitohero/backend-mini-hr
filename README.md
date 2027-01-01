@@ -5,7 +5,7 @@ Las specs, el backlog y las decisiones (ADR) viven en el repo `checador` (SDD + 
 
 | Ruta | Rol |
 |---|---|
-| `apps/gateway` | Gateway REST: único punto de entrada del frontend. Reenvía `/api/v1/*` a la API interna en streaming, sanea cabeceras (`x-mini-hr-*` y `X-Forwarded-*` del cliente se descartan) y limita tamaño/tiempo (BE-01-003). |
+| `apps/gateway` | Gateway REST: único punto de entrada del frontend. Reenvía `/api/v1/*` y el webhook declarado (`POST /webhooks/email-provider`, con límite por IP) a la API interna en streaming, sanea cabeceras (`x-mini-hr-*` y `X-Forwarded-*` del cliente se descartan) y limita tamaño/tiempo (BE-01-003). |
 | `apps/api` | API interna modular; cada módulo de dominio en `apps/api/src/modules/<modulo>` (P1+). |
 | `apps/worker` | Worker sin HTTP público; consume colas BullMQ (requiere `REDIS_URL`). |
 | `libs/authz` | Autorización (BE-05-002): catálogo central de permisos `<recurso>:<acción>`, validado al arrancar, y puerto del contexto de autorización. Alias `@app/authz`. |

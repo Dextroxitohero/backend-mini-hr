@@ -47,14 +47,15 @@ class InMemoryMessages extends MessageRepository {
     (
       tenantId: string,
       key: string,
-      { from, changes }: MessageTransition,
+      { from, failureReason, changes }: MessageTransition,
     ): Promise<NotificationMessageRecord | null> => {
       this.beforeTransition();
       const index = this.rows.findIndex(
         (r) =>
           r.tenantId === tenantId &&
           r.idempotencyKey === key &&
-          from.includes(r.status),
+          from.includes(r.status) &&
+          (failureReason === undefined || r.failureReason === failureReason),
       );
       if (index < 0) return Promise.resolve(null);
       this.rows[index] = { ...this.rows[index], ...changes };
@@ -73,10 +74,9 @@ class FakeQueue extends EmailJobQueue {
   readonly failed = new Set<string>();
 
   readonly enqueue = jest.fn((request: EmailJobRequest) => {
-    this.jobs.set(
-      `${RequestContext.current()?.tenantId}/${request.idempotencyKey}`,
-      parseEmailRequest(request),
-    );
+    const id = `${RequestContext.current()?.tenantId}/${request.idempotencyKey}`;
+    // Como BullMQ: una clave que ya tiene job no crea otro.
+    if (!this.jobs.has(id)) this.jobs.set(id, parseEmailRequest(request));
     return Promise.resolve();
   });
 
@@ -105,6 +105,12 @@ class FakeQueue extends EmailJobQueue {
     });
   }
 }
+
+/** Como el de ioredis: cita los datos en el mensaje y en `command`. */
+const redisError = () =>
+  Object.assign(new Error(`HSET ${OTP} ${TO}`), {
+    command: { name: 'evalsha', args: [OTP, TO] },
+  });
 
 const welcome: NotificationRequest = {
   tenantId: 'tenant-a',
@@ -301,7 +307,7 @@ describe('NotificationSender', () => {
     });
 
     it('si falla la cola: failed, no reintentable, y 503 sin el error original', async () => {
-      queue.enqueue.mockRejectedValue(new Error(`HSET ${OTP}`));
+      queue.enqueue.mockRejectedValue(redisError());
       const error: unknown = await sender
         .send(welcome)
         .catch((e: unknown) => e);
@@ -311,7 +317,32 @@ describe('NotificationSender', () => {
         { status: 'failed', retryable: false, failureReason: 'enqueue_failed' },
       ]);
       expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0])).toMatchObject({
+        msg: 'No se pudo encolar un mensaje',
+        messageId: messages.rows[0].id,
+        errorName: 'Error',
+        code: 'HSET',
+      });
+      for (const text of [OTP, TO, 'evalsha', 'stack', __filename]) {
+        expect(lines[0]).not.toContain(text);
+      }
     });
+
+    it.each([
+      [Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+      [new Error('OOM command not allowed'), 'OOM'],
+      [new Error('Connection is closed.'), undefined],
+      [Object.assign(new Error('x'), { code: OTP }), undefined],
+    ])(
+      'del error de la cola solo registra el código (%#)',
+      async (error, code) => {
+        queue.enqueue.mockRejectedValue(error);
+        await expect(sender.send(welcome)).rejects.toThrow();
+        const entry = JSON.parse(lines[0]) as Record<string, unknown>;
+        expect(entry.code).toBe(code);
+        expect(entry).not.toHaveProperty('failedReason');
+      },
+    );
 
     it('si solo se pierde la respuesta de la cola, el mensaje sigue queued', async () => {
       queue.loseNextResponse();
@@ -468,27 +499,22 @@ describe('NotificationSender', () => {
       expect(queue.enqueue).not.toHaveBeenCalled();
     });
 
-    it('uno que rebotó se reintenta aunque su job terminara bien', async () => {
+    it.each([
+      ['como lo deja el aviso', false],
+      ['aunque constara como reintentable', true],
+    ])('409 si rebotó, %s (F-6)', async (_name, retryable) => {
       await send(welcome);
-      const sent = messages.rows[0];
       const bounced: NotificationMessageRecord = {
-        ...sent,
+        ...messages.rows[0],
         status: 'failed',
-        retryable: true,
+        retryable,
         failureReason: 'bounced',
       };
       messages.rows = [bounced];
       queue.enqueue.mockClear();
-      await expect(sender.retry(bounced)).resolves.toMatchObject({
-        status: 'queued',
-        retryOf: sent.idempotencyKey,
-      });
-      expect(queue.enqueue).toHaveBeenCalledTimes(1);
-
-      // Pasadas 24 h, el job ya no está.
-      messages.rows = [bounced];
-      queue.jobs.clear();
       await expect(sender.retry(bounced)).rejects.toMatchObject(conflict);
+      expect(messages.rows).toEqual([bounced]);
+      expect(queue.enqueue).not.toHaveBeenCalled();
     });
 
     it('descarta el envío anterior y su entrada de la DLQ, después de encolar', async () => {
@@ -504,12 +530,53 @@ describe('NotificationSender', () => {
 
     it('si no se puede descartar, el reintento sale igual y se registra', async () => {
       const message = await failedMessage();
-      queue.discard.mockRejectedValueOnce(new Error(`HSET ${TO}`));
+      queue.discard.mockRejectedValueOnce(redisError());
       await expect(sender.retry(message)).resolves.toMatchObject({
         status: 'queued',
       });
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('No se pudo descartar');
+      expect(lines[0]).not.toContain(TO);
+    });
+
+    describe('descarte que falló en el reintento anterior (F-1)', () => {
+      /** K0 sigue en la DLQ y el reintento, K1, también falló. */
+      async function undiscarded() {
+        const first = await failedMessage();
+        queue.discard.mockRejectedValueOnce(new Error('caída'));
+        const { idempotencyKey } = await sender.retry(first);
+        queue.failed.add(`tenant-a/${idempotencyKey}`);
+        const second = await messages.transition(
+          'tenant-a',
+          idempotencyKey,
+          toFailed({ attempts: 5, retryable: true, failureReason: 'network' }),
+        );
+        expect(queue.jobs.has(`tenant-a/${first.idempotencyKey}`)).toBe(true);
+        queue.enqueue.mockClear();
+        return { first, second: second! };
+      }
+
+      it('el siguiente descarta los dos envíos: no queda nada que repetir', async () => {
+        const { second } = await undiscarded();
+        const third = await sender.retry(second);
+        expect([...queue.jobs.keys()]).toEqual([
+          `tenant-a/${third.idempotencyKey}`,
+        ]);
+        expect(queue.failed.size).toBe(0);
+      });
+
+      it('si vuelve a fallar: 503 sin perder la referencia, y luego se puede', async () => {
+        const { first, second } = await undiscarded();
+        queue.discard.mockRejectedValueOnce(new Error('caída'));
+        await expect(sender.retry(second)).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+        });
+        expect(messages.rows).toEqual([second]);
+        expect(second.retryOf).toBe(first.idempotencyKey);
+        expect(queue.enqueue).not.toHaveBeenCalled();
+        await sender.retry(second);
+        expect(queue.jobs.has(`tenant-a/${first.idempotencyKey}`)).toBe(false);
+      });
     });
 
     describe('cola que falla al reintentar', () => {
@@ -591,6 +658,103 @@ describe('NotificationSender', () => {
         });
       });
 
+      /** K1 no llegó a la cola: el siguiente reintento repite su clave. */
+      async function pendingMessage() {
+        const message = await failedMessage();
+        queue.enqueue.mockRejectedValueOnce(new Error('caída'));
+        await expect(sender.retry(message)).rejects.toMatchObject(unavailable);
+        queue.enqueue.mockClear();
+        return messages.rows[0];
+      }
+      /** Falla el envío de K1, con lo que escribe el Worker. */
+      const failSend = ({ idempotencyKey }: NotificationMessageRecord) => {
+        queue.failed.add(`tenant-a/${idempotencyKey}`);
+        const index = messages.rows.findIndex(
+          (r) => r.idempotencyKey === idempotencyKey && r.status === 'queued',
+        );
+        if (index < 0) return;
+        messages.rows[index] = {
+          ...messages.rows[index],
+          status: 'failed',
+          retryable: false,
+          failureReason: 'rejected',
+          attempts: 1,
+        };
+      };
+
+      it('dos solapados: el segundo no revive un envío que ya falló (F-2)', async () => {
+        const pending = await pendingMessage();
+        // El primero completa su envío, fallido, justo antes de que escriba el
+        // segundo, que ya había leído la cola.
+        messages.beforeTransition = () => {
+          messages.beforeTransition = () => undefined;
+          messages.rows = [
+            { ...pending, status: 'queued', failureReason: null },
+          ];
+          queue.jobs.set(
+            `tenant-a/${pending.idempotencyKey}`,
+            queue.jobs.get(`tenant-a/${pending.retryOf}`)!,
+          );
+          failSend(pending);
+        };
+        await expect(sender.retry(pending)).rejects.toMatchObject(conflict);
+        expect(messages.rows).toMatchObject([
+          {
+            status: 'failed',
+            failureReason: 'rejected',
+            retryable: false,
+            attempts: 1,
+          },
+        ]);
+        expect(queue.enqueue).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['encola', false],
+        ['pierde la respuesta', true],
+      ])(
+        'la clave repetida ya tenía un job fallido y el reintento %s: 409 y failed, no queued (F-2)',
+        async (_name, lost) => {
+          const pending = await pendingMessage();
+          // El job sí había llegado, y falló con el mensaje en enqueue_failed.
+          messages.beforeTransition = () => {
+            messages.beforeTransition = () => undefined;
+            queue.jobs.set(
+              `tenant-a/${pending.idempotencyKey}`,
+              queue.jobs.get(`tenant-a/${pending.retryOf}`)!,
+            );
+            failSend(pending);
+          };
+          if (lost) queue.loseNextResponse();
+          await expect(sender.retry(pending)).rejects.toMatchObject(conflict);
+          expect(messages.rows).toMatchObject([
+            {
+              status: 'failed',
+              retryable: true,
+              failureReason: 'enqueue_failed',
+            },
+          ]);
+          // El siguiente ya ve el job fallido y usa otra clave.
+          const next = await sender.retry(messages.rows[0]);
+          expect(next.idempotencyKey).not.toBe(pending.idempotencyKey);
+          expect(queue.jobs.has(`tenant-a/${next.idempotencyKey}`)).toBe(true);
+        },
+      );
+
+      it('si no se puede saber si la clave repetida falló: 503 y failed (F-2)', async () => {
+        const pending = await pendingMessage();
+        const find = queue.find.getMockImplementation()!;
+        queue.find
+          .mockImplementationOnce(find)
+          .mockImplementationOnce(find)
+          .mockRejectedValueOnce(new Error('caída'));
+        await expect(sender.retry(pending)).rejects.toMatchObject(unavailable);
+        expect(messages.rows[0]).toMatchObject({
+          status: 'failed',
+          failureReason: 'enqueue_failed',
+        });
+      });
+
       it('si llegó y también falló, se reintenta con otra clave', async () => {
         const { pending } = await unknownResult();
         queue.failed.add(`tenant-a/${pending.idempotencyKey}`);
@@ -621,11 +785,16 @@ describe('NotificationSender', () => {
 
     it('503 si no se puede leer la cola, sin tocar el mensaje', async () => {
       const message = await failedMessage();
-      queue.find.mockRejectedValueOnce(new Error('caída'));
+      queue.find.mockRejectedValueOnce(redisError());
       await expect(sender.retry(message)).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
       });
       expect(messages.rows).toEqual([message]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('No se pudo usar la cola');
+      for (const text of [OTP, TO, 'evalsha', 'stack']) {
+        expect(lines[0]).not.toContain(text);
+      }
     });
   });
 
@@ -666,9 +835,9 @@ describe('NotificationSender', () => {
       ],
       [
         'no entregado',
-        toUndelivered({ retryable: true, failureReason: 'bounced' }),
+        toUndelivered('bounced'),
         ['queued', 'sent'],
-        { status: 'failed', retryable: true, failureReason: 'bounced' },
+        { status: 'failed', retryable: false, failureReason: 'bounced' },
       ],
     ])('%s: solo desde %3$s', async (_name, transition, allowed, changes) => {
       for (const status of STATUSES) {

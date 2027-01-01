@@ -8,6 +8,11 @@ export const PROXIED_PREFIX = '/api/v1';
  */
 export const PROXIED_WEBHOOKS: readonly string[] = ['/webhooks/email-provider'];
 
+/** ¿Es un webhook declarado? Con la misma regla con la que se reenvía. */
+export function isProxiedWebhook(originalUrl: string): boolean {
+  return PROXIED_WEBHOOKS.includes(originalUrl.split('?')[0]);
+}
+
 export type UpstreamPath =
   | { readonly kind: 'not-proxied' }
   | { readonly kind: 'invalid' }
@@ -25,7 +30,7 @@ const FORBIDDEN = /%2f|%5c|\\/i;
  */
 export function resolveUpstreamPath(originalUrl: string): UpstreamPath {
   const rawPath = originalUrl.split('?')[0] ?? '';
-  if (PROXIED_WEBHOOKS.includes(rawPath)) {
+  if (isProxiedWebhook(originalUrl)) {
     return { kind: 'proxied', pathAndQuery: rawPath };
   }
   // Solo `/api/v1` exacto o `/api/v1/...` (no `/api/v1foo`).

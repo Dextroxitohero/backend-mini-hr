@@ -42,6 +42,7 @@ describe('esquemas por app', () => {
       GATEWAY_MAX_BODY_BYTES: 1_048_576,
       GATEWAY_TRUSTED_PROXY_HOPS: 0,
       GATEWAY_READINESS_TIMEOUT_MS: 2_000,
+      GATEWAY_WEBHOOK_RATE_LIMIT: 600,
     });
     expect(
       loadConfig(apiConfigSchema, {
@@ -192,6 +193,20 @@ describe('timeouts de readiness', () => {
       });
     },
   );
+
+  it('GATEWAY_WEBHOOK_RATE_LIMIT acepta solo enteros en 1..100000', () => {
+    const load = (value: string) =>
+      loadConfig(gatewayConfigSchema, {
+        ...base,
+        GATEWAY_WEBHOOK_RATE_LIMIT: value,
+      }).GATEWAY_WEBHOOK_RATE_LIMIT;
+    for (const bad of ['0', '-1', '100001', '1.5', 'abc']) {
+      expect(() => load(bad)).toThrow(
+        'GATEWAY_WEBHOOK_RATE_LIMIT: debe ser un entero entre 1 y 100000',
+      );
+    }
+    expect([load('1'), load('100000')]).toEqual([1, 100_000]);
+  });
 
   it('por defecto el Gateway espera más que cada comprobación de la API', () => {
     const gateway = loadConfig(gatewayConfigSchema, base);

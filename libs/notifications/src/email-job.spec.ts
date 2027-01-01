@@ -5,6 +5,7 @@ import {
   emailMessageKey,
   isEmailJobExpired,
   parseEmailJob,
+  withoutDeliveredEmail,
   withoutEmailSecrets,
 } from './email-job';
 import type { EmailJobPayload } from './email-job';
@@ -184,6 +185,36 @@ describe('isEmailJobExpired', () => {
 
   it('unos datos no válidos no cuentan como caducados', () => {
     expect(isEmailJobExpired({ otp }, at)).toBe(false);
+  });
+});
+
+describe('withoutDeliveredEmail (F-6 de BE-07-004-FIX)', () => {
+  const mark = { idempotencyKey: request.idempotencyKey, delivered: true };
+
+  it('solo queda la clave, con y sin sobre, y repetirlo no cambia nada', () => {
+    for (const [data, expected] of [
+      [request, mark],
+      [wrapJobData(request, context), wrapJobData(mark, context)],
+    ]) {
+      const clean = withoutDeliveredEmail(data);
+      expect(clean).toEqual(expected);
+      expect(withoutDeliveredEmail(clean)).toBe(clean);
+    }
+  });
+
+  it('lo que queda no se puede volver a enviar', () => {
+    expect(() => parseEmailJob(mark)).toThrow(EmailSendError);
+  });
+
+  it.each([
+    { otp },
+    { ...mark, to: request.to },
+    { ...mark, delivered: otp },
+    { ...mark, idempotencyKey: otp },
+  ])('unos datos no válidos se descartan por completo (%#)', (data) => {
+    const clean = withoutDeliveredEmail(data);
+    expect(clean).toEqual({ invalid: true });
+    expect(withoutDeliveredEmail(clean)).toBe(clean);
   });
 });
 

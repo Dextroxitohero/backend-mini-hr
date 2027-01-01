@@ -117,6 +117,16 @@ describe('NotificationDeliveryPolicy.isDeliveryAllowed', () => {
     expect(find).toHaveBeenCalledWith('tenant-a', 'usuario-a');
   });
 
+  it('decide con el canal que se pide, no con el de otro (L-3)', async () => {
+    const policy = policyWith(returning(record('welcome', true)));
+    // Aún no hay otro en el catálogo: un canal que no está no se permite.
+    const other = 'sms' as unknown as 'email';
+    const ask = (channel: 'email') =>
+      policy.isDeliveryAllowed('tenant-a', 'usuario-a', 'welcome', channel);
+    await expect(ask('email')).resolves.toBe(true);
+    await expect(ask(other)).resolves.toBe(false);
+  });
+
   it('no autoriza un no crítico si no se pueden leer las preferencias', async () => {
     const find = jest.fn(() => Promise.reject(new Error('sin persistencia')));
     await expect(

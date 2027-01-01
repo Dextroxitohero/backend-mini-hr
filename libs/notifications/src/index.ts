@@ -13,6 +13,7 @@ export {
   emailMessageKey,
   isEmailJobExpired,
   parseEmailJob,
+  withoutDeliveredEmail,
   withoutEmailSecrets,
 } from './email-job';
 export type { EmailJobPayload, EmailJobRequest } from './email-job';
@@ -39,7 +40,6 @@ export type {
 export {
   CodeTemplateRenderer,
   EMAIL_TEMPLATE_VERSIONS,
-  carriesSecrets,
 } from './email-templates';
 export type { EmailTemplateCode } from './email-templates';
 export { maskEmail } from './mask-email';

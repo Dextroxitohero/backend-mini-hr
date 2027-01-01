@@ -18,6 +18,7 @@ describe('parseResendEvent', () => {
     expect(parse(event('email.delivered'))).toEqual({
       type: 'email.delivered',
       providerMessageId: 'id-proveedor',
+      createdAt: new Date(CREATED_AT),
       outcome: { kind: 'delivered', at: new Date(CREATED_AT) },
     });
   });
@@ -41,38 +42,20 @@ describe('parseResendEvent', () => {
     '2026-12-31T11:59:58',
     '2026-13-45T11:59:58Z',
   ])('con una hora no válida (%j) usa la de recepción', (created_at) => {
-    expect(parse(event('email.delivered', {}, { created_at })).outcome).toEqual(
-      { kind: 'delivered', at: NOW },
-    );
-  });
-
-  it.each<[object | undefined, boolean]>([
-    [{ type: 'Transient', subType: 'General' }, true],
-    [{ type: 'Transient', subType: 'MailboxFull' }, true],
-    [{ type: 'Temporary' }, true],
-    [{ type: 'Transient', subType: 'MessageTooLarge' }, false],
-    [{ type: 'Transient', subType: 'ContentRejected' }, false],
-    [{ type: 'Transient', subType: 'AttachmentRejected' }, false],
-    [{ type: 'Permanent', subType: 'General' }, false],
-    [{ type: 'Undetermined', subType: 'Undetermined' }, false],
-    [{ type: 'Nuevo' }, false],
-    [undefined, false],
-  ])('email.bounced con %j: reintentable = %s', (bounce, retryable) => {
-    expect(parse(event('email.bounced', { bounce })).outcome).toEqual({
-      kind: 'failed',
-      failureReason: 'bounced',
-      retryable,
+    expect(parse(event('email.delivered', {}, { created_at }))).toMatchObject({
+      createdAt: null,
+      outcome: { kind: 'delivered', at: NOW },
     });
   });
 
   it.each([
+    ['email.bounced', 'bounced'],
     ['email.failed', 'rejected'],
     ['email.suppressed', 'suppressed'],
-  ])('%s: fallido sin reintento (%s)', (type, failureReason) => {
+  ])('%s: fallido (%s)', (type, failureReason) => {
     expect(parse(event(type)).outcome).toEqual({
       kind: 'failed',
       failureReason,
-      retryable: false,
     });
   });
 

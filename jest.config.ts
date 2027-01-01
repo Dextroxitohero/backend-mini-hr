@@ -44,6 +44,7 @@ const jestConfig: Config = {
     './libs/authz/': { lines: 80 },
     './libs/common/': { lines: 80 },
     './libs/config/': { lines: 80 },
+    './libs/notifications/': { lines: 80 },
   },
   testEnvironment: 'node',
 };

@@ -15,6 +15,7 @@ import type {
 } from '@app/notifications';
 import { ApiModule } from '../../../api.module';
 import { configureHttpApp } from '../../../http-app';
+import { WebhookRejectionLog } from './webhook-rejection-log';
 
 const KEY = randomBytes(24);
 const SECRET = `whsec_${KEY.toString('base64')}`;
@@ -24,6 +25,9 @@ const MAX_BYTES = 65_536;
 const TO = 'persona.privada@empresa.example';
 const PROVIDER_ID = '56761188-7520-42d8-8898-ff6fc54ce618';
 const CREATED_AT = '2026-12-31T18:30:05.126Z';
+const MINUTE = 60_000;
+/** `created_at` de hace `ms`; negativo, en el futuro. */
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
 const message = (
   overrides: Partial<NotificationMessageRecord> = {},
@@ -103,6 +107,8 @@ let base: string;
 let store: InMemoryMessages;
 let events: InMemoryEvents;
 let lines: string[];
+/** Reloj del muestreo de rechazos. */
+let clock = 0;
 
 async function start({ secret, persistence = true }: Options): Promise<void> {
   store = new InMemoryMessages();
@@ -123,6 +129,9 @@ async function start({ secret, persistence = true }: Options): Promise<void> {
       }),
     ],
   });
+  builder
+    .overrideProvider(WebhookRejectionLog)
+    .useValue(new WebhookRejectionLog(() => clock));
   if (persistence) {
     builder
       .overrideProvider(MessageRepository)
@@ -140,9 +149,13 @@ async function start({ secret, persistence = true }: Options): Promise<void> {
   base = await app.getUrl();
 }
 
-const eventBody = (type = 'email.delivered', data: object = {}): string =>
+const eventBody = (
+  type = 'email.delivered',
+  data: object = {},
+  createdAt: unknown = CREATED_AT,
+): string =>
   // Espacios a propósito: volver a serializar el JSON cambiaría la firma.
-  `{ "type": "${type}",  "created_at": "${CREATED_AT}", "data": ${JSON.stringify(
+  `{ "type": "${type}",  "created_at": ${JSON.stringify(createdAt)}, "data": ${JSON.stringify(
     { email_id: PROVIDER_ID, to: [TO], subject: `Hola ${TO}`, ...data },
   )} }`;
 
@@ -185,6 +198,7 @@ describe('POST /webhooks/email-provider', () => {
   beforeEach(() => {
     store.rows = [message()];
     events.keys.clear();
+    clock += MINUTE;
     lines.length = 0;
     jest.clearAllMocks();
   });
@@ -231,6 +245,7 @@ describe('POST /webhooks/email-provider', () => {
       ];
       const expected: string[] = [];
       for (const [reason, content, headers] of attempts) {
+        clock += MINUTE;
         const res = await post(content, {
           ...headers,
           'x-request-id': 'req-sintetico',
@@ -249,6 +264,51 @@ describe('POST /webhooks/email-provider', () => {
       expect(events.has).not.toHaveBeenCalled();
       expect(store.findByProviderMessageId).not.toHaveBeenCalled();
       expect(store.transition).not.toHaveBeenCalled();
+    });
+
+    it('un cuerpo que no es UTF-8 se firma por sus bytes (L-1)', async () => {
+      const bytes = Buffer.concat([
+        Buffer.from(eventBody('email.nuevo')),
+        Buffer.from([0xff]),
+      ]);
+      const id = 'msg_bytes';
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const sign = (content: Buffer) =>
+        createHmac('sha256', KEY)
+          .update(Buffer.concat([Buffer.from(`${id}.${timestamp}.`), content]))
+          .digest('base64');
+      const send = (mac: string) =>
+        fetch(`${base}${PATH}`, {
+          method: 'POST',
+          body: bytes,
+          headers: {
+            'svix-id': id,
+            'svix-timestamp': timestamp,
+            'svix-signature': `v1,${mac}`,
+          },
+        }).then(({ status }) => status);
+      await expect(send(sign(bytes))).resolves.toBe(204);
+      const decoded = Buffer.from(bytes.toString('utf8'));
+      await expect(send(sign(decoded))).resolves.toBe(401);
+    });
+
+    it('los rechazos repetidos salen una vez por minuto y motivo, con la cuenta (L-5)', async () => {
+      const body = eventBody();
+      const bad = signatureHeaders(body, { key: randomBytes(24) });
+      for (let i = 0; i < 20; i++) {
+        expect((await post(body, bad)).status).toBe(401);
+      }
+      expect((await post(body, {})).status).toBe(401);
+      expect(logged()).toEqual(['signature_mismatch', 'signature_missing']);
+      clock += MINUTE;
+      await post(body, bad);
+      expect(logged()).toHaveLength(3);
+      expect(lines.join()).toContain('"omitted":19');
+      // Nada más por petición, salvo el log de acceso y lo que va a `debug`.
+      const loud = lines
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter(({ level }) => ['warn', 'error'].includes(String(level)));
+      expect(loud).toHaveLength(3);
     });
 
     it('comprueba la firma antes de interpretar el cuerpo', async () => {
@@ -336,17 +396,52 @@ describe('POST /webhooks/email-provider', () => {
       },
     );
 
-    it('las demás rutas siguen con el parser JSON', async () => {
+    it.each([
+      '/api/v1/roles',
+      '/webhooks',
+      '/webhooks/otro',
+      `${PATH}/otro`,
+      `${PATH}-2`,
+    ])('las demás rutas siguen con el parser JSON: %s (L-2)', async (path) => {
       const res = await post(
         '{roto',
         { 'content-type': 'application/json' },
-        '/api/v1/roles',
+        path,
       );
+      // Con los bytes crudos respondería 404 o 401.
       expect(res.status).toBe(400);
     });
   });
 
   describe('idempotencia', () => {
+    /** Cada tipo que cambia un estado, repetido desde cada estado de partida. */
+    describe.each([
+      'email.delivered',
+      'email.bounced',
+      'email.failed',
+      'email.suppressed',
+    ])('%s repetido', (type) => {
+      it.each(['queued', 'sent', 'delivered', 'failed'] as const)(
+        'desde %s: se atiende una vez y su clave queda guardada',
+        async (status) => {
+          store.rows = [message({ status })];
+          const body = eventBody(type);
+          const id = `msg_${randomUUID()}`;
+          await post(body, signatureHeaders(body, { id }));
+          const after = store.rows[0];
+          // También si no cambió nada (L-2).
+          expect([...events.keys]).toEqual([`resend/${id}`]);
+          for (const offset of [0, 5]) {
+            const again = signatureHeaders(body, { id, offset });
+            expect((await post(body, again)).status).toBe(204);
+          }
+          expect(store.transition).toHaveBeenCalledTimes(1);
+          expect(store.rows).toEqual([after]);
+          expect(logged().slice(1)).toEqual(['repeated', 'repeated']);
+        },
+      );
+    });
+
     it('un aviso repetido responde 204 sin volver a transicionar', async () => {
       const body = eventBody();
       const id = 'msg_repetido';
@@ -402,6 +497,7 @@ describe('POST /webhooks/email-provider', () => {
   });
 
   describe('transiciones', () => {
+    /** Ni un rebote temporal es reintentable: la dirección ya se borró (F-6). */
     const soft = { bounce: { type: 'Transient', subType: 'MailboxFull' } };
     const hard = { bounce: { type: 'Permanent', subType: 'General' } };
 
@@ -416,25 +512,12 @@ describe('POST /webhooks/email-provider', () => {
         'email.bounced',
         soft,
         {},
-        { failureReason: 'bounced', retryable: true },
-      ],
-      [
-        'email.bounced',
-        soft,
-        { status: 'queued' },
-        { failureReason: 'bounced', retryable: true },
-      ],
-      // Llevaba un enlace con token, ya borrado: no se puede repetir.
-      [
-        'email.bounced',
-        soft,
-        { eventType: 'invitation', templateCode: 'invitation' },
         { failureReason: 'bounced', retryable: false },
       ],
       [
         'email.bounced',
         soft,
-        { templateVersion: 99 },
+        { status: 'queued' },
         { failureReason: 'bounced', retryable: false },
       ],
       ['email.failed', {}, {}, { failureReason: 'rejected', retryable: false }],
@@ -506,6 +589,94 @@ describe('POST /webhooks/email-provider', () => {
       },
     );
 
+    describe('mensaje desconocido, según created_at (M-1)', () => {
+      const NOW = new Date('2026-12-31T20:00:00.000Z');
+      const at = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+      beforeEach(() => {
+        store.rows = [];
+        // Solo `Date`: la red usa los temporizadores reales.
+        jest.useFakeTimers({
+          now: NOW,
+          doNotFake: [
+            'hrtime',
+            'nextTick',
+            'performance',
+            'queueMicrotask',
+            'setImmediate',
+            'clearImmediate',
+            'setInterval',
+            'clearInterval',
+            'setTimeout',
+            'clearTimeout',
+          ],
+        });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each<[string, unknown, number, string]>([
+        ['recién ocurrido', at(0), 503, 'early_event'],
+        ['hace 15 min menos 1 ms', at(15 * MINUTE - 1), 503, 'early_event'],
+        ['hace 15 min justos', at(15 * MINUTE), 204, 'unknown_message'],
+        ['hace 28 h', at(28 * 60 * MINUTE), 204, 'unknown_message'],
+        ['5 min en el futuro', at(-5 * MINUTE), 503, 'early_event'],
+        [
+          '5 min y 1 ms en el futuro',
+          at(-5 * MINUTE - 1),
+          204,
+          'unknown_message',
+        ],
+        ['ausente', null, 204, 'unknown_message'],
+        ['un número', NOW.getTime(), 204, 'unknown_message'],
+        ['otro formato', '31/12/2026 20:00', 204, 'unknown_message'],
+        ['sin zona', '2026-12-31T20:00:00', 204, 'unknown_message'],
+        ['con otra zona', '2026-12-31T14:00:00-06:00', 503, 'early_event'],
+      ])('%s: %#', async (_name, createdAt, status, result) => {
+        const body = eventBody('email.delivered', {}, createdAt);
+        const res = await post(body, signatureHeaders(body, { id: 'msg_m1' }));
+        expect(res.status).toBe(status);
+        if (status === 503) {
+          expect(JSON.parse(res.text)).toMatchObject({
+            error: { code: 'SERVICE_UNAVAILABLE' },
+          });
+        }
+        expect(logged()).toEqual([result]);
+        // En ningún caso se da por atendido.
+        expect(events.add).not.toHaveBeenCalled();
+        expect(store.transition).not.toHaveBeenCalled();
+        const output = lines.join('\n');
+        for (const text of [TO, PROVIDER_ID, '"level":"error"']) {
+          expect(output).not.toContain(text);
+        }
+      });
+
+      it('la hora de la firma no cuenta: un reintento tardío recién firmado da 204', async () => {
+        const body = eventBody('email.delivered', {}, at(30 * MINUTE));
+        const headers = signatureHeaders(body);
+        expect(headers['svix-timestamp']).toBe(String(NOW.getTime() / 1000));
+        expect((await post(body, headers)).status).toBe(204);
+      });
+
+      it('el reintento se aplica cuando el Worker ya guardó el id', async () => {
+        const body = eventBody('email.delivered', {}, at(0));
+        const headers = signatureHeaders(body);
+        expect((await post(body, headers)).status).toBe(503);
+        store.rows = [message()];
+        expect((await post(body, headers)).status).toBe(204);
+        expect(store.rows[0].status).toBe('delivered');
+        expect(logged()).toEqual(['early_event', 'applied']);
+      });
+
+      it.each(['email.sent', 'email.nuevo'])(
+        'un aviso que no cambia nada (%s) da 204 aunque sea reciente',
+        async (type) => {
+          const body = eventBody(type, {}, at(0));
+          expect((await post(body)).status).toBe(204);
+        },
+      );
+    });
+
     it('solo cambia el mensaje de ese id, con su tenant, diga lo que diga el cuerpo', async () => {
       const other = message({ tenantId: 'tenant-b', providerMessageId: 'x' });
       const own = message();
@@ -533,7 +704,7 @@ describe('POST /webhooks/email-provider', () => {
     const own = lines
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter(({ context }) =>
-        ['EmailWebhookController', 'HandleEmailEventUseCase'].includes(
+        ['WebhookRejectionLog', 'HandleEmailEventUseCase'].includes(
           String(context),
         ),
       )
@@ -554,7 +725,11 @@ describe('POST /webhooks/email-provider', () => {
         type: 'email.bounced',
         result: 'applied',
       },
-      { msg: 'Aviso de correo rechazado', result: 'signature_mismatch' },
+      {
+        msg: 'Aviso de correo rechazado',
+        result: 'signature_mismatch',
+        omitted: expect.any(Number) as number,
+      },
     ]);
     const output = lines.join('\n');
     for (const secret of [
@@ -607,6 +782,9 @@ describe('sin EMAIL_WEBHOOK_SECRET', () => {
       });
     }
     expect(store.transition).not.toHaveBeenCalled();
+    // Muestreado: una línea, no una por petición (L-5).
+    expect(logged()).toEqual(['no_secret']);
+    expect(lines.join()).not.toContain('"level":"error"');
   });
 });
 
@@ -625,6 +803,11 @@ describe('runtime, sin persistencia', () => {
     expect((await post(body, headers)).status).toBe(204);
     expect(logged()).toEqual(['unknown_message', 'unknown_message']);
     expect((await post(body, {})).status).toBe(401);
+  });
+
+  it('503 con un aviso reciente: Resend lo reintentará', async () => {
+    const body = eventBody('email.delivered', {}, ago(0));
+    expect((await post(body)).status).toBe(503);
   });
 
   it('el adaptador de avisos no guarda', async () => {

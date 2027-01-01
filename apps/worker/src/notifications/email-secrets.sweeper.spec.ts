@@ -70,6 +70,8 @@ class FakeQueue {
 }
 
 const hasSecret = (job: Stored) => JSON.stringify(job.data).includes(OTP);
+const hasRecipient = (job: Stored) =>
+  JSON.stringify(job.data).includes('persona@example.invalid');
 
 describe('EmailSecretsSweeper', () => {
   let lines: string[];
@@ -110,6 +112,19 @@ describe('EmailSecretsSweeper', () => {
       expect(lines[0]).not.toContain(OTP);
     },
   );
+
+  it('de los enviados borra también la dirección, una sola vez (F-6)', async () => {
+    const jobs = [
+      queue.seed('completed', MINUTE, NOW),
+      queue.seed('failed', MINUTE, NOW),
+      queue.seed('waiting', MINUTE),
+    ];
+    await sweeper.sweep();
+    expect(jobs.map(hasRecipient)).toEqual([false, true, true]);
+    queue.updateData.mockClear();
+    await sweeper.sweep();
+    expect(queue.updateData).not.toHaveBeenCalled();
+  });
 
   it.each(['waiting', 'prioritized', 'delayed'] as const)(
     'limpia un job %s cuando caduca, no antes',

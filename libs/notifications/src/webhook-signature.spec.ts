@@ -38,6 +38,70 @@ describe('WebhookSignatureVerifier', () => {
     });
   });
 
+  it('acepta el ejemplo publicado por Svix (L-1)', () => {
+    // Secreto de ejemplo de su documentación: no protege nada.
+    const official = new WebhookSignatureVerifier(
+      ['whsec', 'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'].join('_'),
+    );
+    const request: SignedRequest = {
+      id: 'msg_p5jXN8AQM9LWM0D4loKWxJek',
+      timestamp: '1614265330',
+      signature: 'v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=',
+      body: Buffer.from('{"test": 2432232314}'),
+    };
+    const at = new Date(1_614_265_330_000);
+    expect(official.verify(request, at).result).toBe('valid');
+    expect(
+      official.verify({ ...request, body: Buffer.from('{"test": 2}') }, at)
+        .result,
+    ).toBe('mismatch');
+  });
+
+  /** Firma con una letra, que tenga otra caja, en la parte en base64. */
+  function signedWithLetter(): SignedRequest {
+    for (let n = 0; ; n++) {
+      const request = signed({ id: `msg_${n}` });
+      if (/[a-z]/i.test(request.signature!.slice(3))) return request;
+    }
+  }
+
+  it('distingue mayúsculas de minúsculas en la firma (L-1)', () => {
+    const request = signedWithLetter();
+    const signature = request.signature!.replace(
+      /(?<=^v1,[^a-z]*)[a-z]/i,
+      (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()),
+    );
+    expect(signature).not.toBe(request.signature);
+    expect(verify(request)).toBe('valid');
+    expect(verify({ ...request, signature })).toBe('mismatch');
+  });
+
+  it('compara la firma entera: un cambio en cualquier carácter la invalida (L-1)', () => {
+    const { signature } = signed();
+    for (let i = 3; i < signature!.length; i++) {
+      const changed = signature![i] === 'A' ? 'B' : 'A';
+      expect(
+        verify(
+          signed({
+            signature: `${signature!.slice(0, i)}${changed}${signature!.slice(i + 1)}`,
+          }),
+        ),
+      ).toBe('mismatch');
+    }
+  });
+
+  it('firma los bytes, no el texto decodificado (L-1)', () => {
+    const bytes = Buffer.from([0x7b, 0xff, 0xfe, 0x7d]);
+    const decoded = Buffer.from(bytes.toString('utf8'));
+    const time = String(NOW_SECONDS);
+    expect(
+      verify(signed({ body: bytes, signature: sign(EVENT_ID, time, bytes) })),
+    ).toBe('valid');
+    expect(
+      verify(signed({ body: bytes, signature: sign(EVENT_ID, time, decoded) })),
+    ).toBe('mismatch');
+  });
+
   it('usa la hora actual por defecto', () => {
     const now = String(Math.floor(Date.now() / 1000));
     expect(verifier.verify(signed({ timestamp: now })).result).toBe('valid');

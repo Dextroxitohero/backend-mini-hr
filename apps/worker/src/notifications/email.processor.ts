@@ -33,7 +33,7 @@ import {
   sanitizeError,
 } from '@app/queue';
 import type { FailedEventOutcome, JobContext } from '@app/queue';
-import { removeSecrets } from './remove-secrets';
+import { removeDeliveredEmail, removeSecrets } from './remove-secrets';
 import { withRetries } from './with-retries';
 
 /** Token con lo que se conserva un correo fallido en la DLQ, en ms. */
@@ -134,16 +134,18 @@ export class EmailProcessor extends DeadLetterProcessor<
   }
 
   /**
-   * El job completado se conserva 24 h para deduplicar; sus secretos, no. Si
-   * aquí no se pueden borrar, lo hace `EmailSecretsSweeper`.
+   * El job completado se conserva 24 h para deduplicar; la dirección, las
+   * variables y los secretos, no. Si aquí no se pueden borrar, lo hace
+   * `EmailSecretsSweeper`.
    */
   @OnWorkerEvent('completed')
   async onCompleted(job: Job, result: EmailSendResult): Promise<void> {
+    const data: unknown = job.data;
     try {
-      await removeSecrets(job);
+      await removeDeliveredEmail(job);
     } catch (error) {
       this.logger.error({
-        msg: 'No se pudieron borrar los secretos de un job completado',
+        msg: 'No se pudieron borrar los datos de un job completado',
         queue: job.queueName,
         jobId: job.id,
         ...sanitizeError(error),
@@ -157,23 +159,27 @@ export class EmailProcessor extends DeadLetterProcessor<
         attempts: job.attemptsMade,
         sentAt: new Date(job.finishedOn ?? Date.now()),
       }),
+      data,
     );
     if (message?.retryOf) await this.discardReplaced(job, message);
   }
 
   /**
    * Suele estar hecho: lo descarta quien reintenta, salvo que no supiera si el
-   * job llegó a la cola. Un `replay` del envío sustituido repetiría el correo.
+   * job llegó a la cola o no pudiera. Un `replay` del envío sustituido repetiría
+   * el correo.
    */
   private async discardReplaced(
     job: Job,
     { tenantId, retryOf }: NotificationMessageRecord,
   ): Promise<void> {
     try {
-      await discardEmailJob(
-        emailMessageKey(tenantId, retryOf!),
-        this.queue,
-        this.deadLetter,
+      await withRetries(() =>
+        discardEmailJob(
+          emailMessageKey(tenantId, retryOf!),
+          this.queue,
+          this.deadLetter,
+        ),
       );
     } catch (error) {
       this.logger.error({
@@ -213,15 +219,16 @@ export class EmailProcessor extends DeadLetterProcessor<
 
   /**
    * Escribe el estado del mensaje de este job y lo devuelve, o `null` si no
-   * cambió ninguno. Nunca rechaza.
+   * cambió ninguno. Nunca rechaza. `data`: los datos del job antes de limpiarlo.
    */
   private async record(
     job: Job,
     transition:
       MessageTransition | ((payload: EmailJobPayload) => MessageTransition),
+    data: unknown = job.data,
   ): Promise<NotificationMessageRecord | null> {
     try {
-      const { context, payload } = restoreJobContext(job.data);
+      const { context, payload } = restoreJobContext(data);
       // Los mensajes son de un tenant: sin él no hay ninguno registrado.
       if (context.tenantId === null) return null;
       const { tenantId } = context;
