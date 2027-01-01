@@ -167,6 +167,23 @@ describe('consulta de auditoría (contracts/API.md §13.2)', () => {
     ]);
   });
 
+  // Un solo carácter visible con varios code points: cuenta cada uno (§11.4).
+  it.each([
+    ['actorId', 128],
+    ['requestId', 128],
+    ['resourceId', 257],
+  ])('%s no se mide en grafemas: %d code points', (field, max) => {
+    for (const grapheme of ['👍🏽', '👩‍💻', 'e\u0301']) {
+      const size = [...grapheme].length;
+      const longest =
+        grapheme.repeat(Math.floor(max / size)) + 'x'.repeat(max % size);
+      expect(issues({ [field]: longest })).toEqual([]);
+      expect(issues({ [field]: `${longest}x` })).toEqual([
+        { field, issue: 'invalid' },
+      ]);
+    }
+  });
+
   it.each(['0', '101', '-1', '1.5', 'x', '', '1e1', ' 5', ['5', '5']])(
     'limit=%j está fuera de rango, y la exportación lo ignora',
     (limit) => {

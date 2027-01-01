@@ -41,8 +41,20 @@ const jestConfig: Config = {
   coverageThreshold: {
     // Jest lo aplica a lo que no tiene umbral propio aquí abajo.
     global: { statements: 95, branches: 90, functions: 95, lines: 95 },
-    './apps/api/src/modules/audit/': { lines: 95 },
-    './libs/audit/': { lines: 95 },
+    // Las branches que faltan en `modules/audit` son de los metadatos que
+    // TypeScript emite para los decoradores, no de su lógica.
+    './apps/api/src/modules/audit/': {
+      statements: 95,
+      branches: 88,
+      functions: 95,
+      lines: 95,
+    },
+    './libs/audit/': {
+      statements: 95,
+      branches: 95,
+      functions: 95,
+      lines: 95,
+    },
     './libs/authz/': { lines: 80 },
     './libs/common/': { lines: 80 },
     './libs/config/': { lines: 80 },

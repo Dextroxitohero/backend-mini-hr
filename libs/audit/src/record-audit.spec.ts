@@ -403,11 +403,23 @@ describe('recordAudit: datos inválidos', () => {
     ['companyId', 128, (companyId) => ({ companyId })],
     ['resourceId', 257, (resourceId) => ({ resourceId })],
   ])('%s: hasta %d code points', (field, max, withId) => {
-    const longest = withId('😀'.repeat(max));
-    expect(record({ ...ATTEMPT, ...longest })).toMatchObject([longest]);
+    // Tono de piel, secuencia ZWJ y marca combinante: un solo grafema con varios
+    // code points.
+    const composed = ['👍🏽', '👩‍💻', 'e\u0301'].map((grapheme) => {
+      const size = [...grapheme].length;
+      return grapheme.repeat(Math.floor(max / size)) + 'x'.repeat(max % size);
+    });
+    for (const id of ['😀'.repeat(max), ...composed]) {
+      const longest = withId(id);
+      expect(record({ ...ATTEMPT, ...longest })).toMatchObject([longest]);
+    }
     expect(logged).not.toHaveBeenCalled();
 
-    for (const tooLong of ['😀'.repeat(max + 1), 'x'.repeat(max + 1)]) {
+    for (const tooLong of [
+      '😀'.repeat(max + 1),
+      'x'.repeat(max + 1),
+      ...composed.map((id) => `${id}x`),
+    ]) {
       expect(record({ ...ATTEMPT, ...withId(tooLong) })).toMatchObject([
         withId(null as unknown as string),
       ]);

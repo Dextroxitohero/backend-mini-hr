@@ -84,6 +84,39 @@ describe('CSV de auditoría (contracts/API.md §13.2)', () => {
     },
   );
 
+  // `;""=1+1;`: la hoja lee un texto vacío y evalúa el resto (QA BE-12-009 M-1).
+  describe.each(['=', '+', '-', '@', '\t', '\r'])(
+    'comillas dobles delante de %j',
+    (start) => {
+      it.each([1, 2, 3, 4])('%d: el prefijo va antes de ellas', (count) => {
+        const bad = `${'"'.repeat(count)}${start}1+1`;
+        const escaped = `'${'""'.repeat(count)}${start}1+1`;
+        expect(cell(bad)).toBe(`"${escaped}"`);
+        expect(cell(`x;${bad};y`)).toBe(`"x;${escaped};y"`);
+        expect(cell(`${bad};;${bad}`)).toBe(`"${escaped};;${escaped}"`);
+      });
+
+      it('no toca las que no abren la celda ni un tramo', () => {
+        expect(cell(`x"${start}1`)).toBe(`"x""${start}1"`);
+        expect(cell(`x;y"${start}1`)).toBe(`"x;y""${start}1"`);
+        expect(cell(`"x${start}1`)).toBe(`"""x${start}1"`);
+      });
+    },
+  );
+
+  it.each([
+    ['r-1', 'r-1'],
+    ['m-1/r-1', 'm-1/r-1'],
+    ['a;b;c', 'a;b;c'],
+    [';;;', ';;;'],
+    ['"', '""""'],
+    ['"texto"', '"""texto"""'],
+    ['x;"texto";y', '"x;""texto"";y"'],
+    ['x;"";y', '"x;"""";y"'],
+  ])('deja %j sin prefijo', (value, expected) => {
+    expect(cell(value)).toBe(expected);
+  });
+
   it('tras `;`, también entrecomilla después de neutralizar', () => {
     expect(cell('a;=HYPERLINK("x","y")')).toBe(`"a;'=HYPERLINK(""x"",""y"")"`);
   });

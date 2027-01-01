@@ -55,7 +55,7 @@ Ningún aviso lleva el mensaje del error ni el valor rechazado.
 ## Adaptadores
 
 - `LogAuditSink`: el de runtime hasta que haya persistencia (ADR-009, D-14). Una línea en el log con `actorType`, `actorId` y el resto de campos.
-- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería, y ESLint prohíbe importar `testing/` fuera de `*.spec.ts`, también con `import()` y con el tipo `import("…").X`.
+- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería, y ESLint prohíbe importar `testing/` fuera de `*.spec.ts`, también con `import()` y con el tipo `import("…").X`; lo comprueba `testing/testing-imports.spec.ts`. No detecta rutas calculadas (`import('@app/audit/' + 'testing/x')`, una variable antes de `testing/`), `import('…' as string)` ni `@app/audit/testing.js` (QA BE-12-009 L-1, aceptado).
 
 ## Mutaciones comprobadas (BE-12-001 y BE-12-001-FIX)
 
@@ -72,3 +72,5 @@ Son 39. Cada cambio, aplicado por separado, hace fallar al menos un test de `lib
 - **05-rbac** (8): actor `platform`; no pasar el motivo; registrar un evento con un contexto inválido; y en su aviso: añadir un id del contexto, omitir el motivo, omitir el `requestId`, no validarlo, o propagar un fallo del log.
 
 **BE-12-009** añade 9: ids medidos en UTF-16 o solo con el tope previo al recuento; `reason` sin distinguir mayúsculas; evento sin `requestId`; denegación en nivel `info`; credenciales sin redactar en la línea de `LogAuditSink`; `companyId` del actor en el `403` del guard y en las preferencias; y `reason: null` en los éxitos. Los tests recorren todo el catálogo de acciones con sus dos resultados: una acción nueva entra sola en la matriz.
+
+**BE-12-009-FIX** añade 12: ids medidos en grafemas o en UTF-16, y 10 de la regla de ESLint (quitar cada selector, el patrón o las fronteras del monorepo; no ver rutas relativas; afectar a `@nestjs/testing`, a `testing-*` o a los specs; no ver `testing` sin más).
