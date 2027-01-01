@@ -11,7 +11,7 @@ export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number];
 
 export interface AuditActor {
   readonly type: AuditActorType;
-  /** `null` si no se conoce, por ejemplo con un contexto inválido. */
+  /** `null` si no se conoce. */
   readonly id: string | null;
 }
 

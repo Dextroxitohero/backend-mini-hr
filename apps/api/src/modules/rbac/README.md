@@ -188,7 +188,7 @@ Los eventos son los de `@app/audit` (12-audit, `libs/audit/README.md`). En runti
 | `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>`          |
 | `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>`          |
 
-Las acciones están en el catálogo cerrado de `@app/audit`. `actor.type` es siempre `user`, con el `userId` del contexto (`null` si el contexto no es válido).
+Las acciones están en el catálogo cerrado de `@app/audit`. `actor.type` es siempre `user`, con el `userId` del contexto. Con un contexto inválido no se registra el evento: queda un `warn` `audit event rejected` con `action`, `reason` y `requestId`.
 
 No se auditan las lecturas, un `404` porque el repositorio no encontró el rol, los errores de validación, un nombre repetido ni un `403` del guard.
 

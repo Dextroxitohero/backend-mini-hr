@@ -43,20 +43,28 @@ El `requestId` se toma de `RequestContext`. El id y la fecha los pone el adaptad
 
 Ningún aviso lleva el mensaje del error ni el valor rechazado.
 
+## Límites de los identificadores
+
+- **`resourceId`, hasta 257 caracteres:** dos ids de 128 y `/` (contracts/API.md §13.2). Los demás ids, hasta 128.
+- **Caracteres que se aceptan (QA L-2, aceptado):** los ids siguen el criterio de `ResourceIdPipe`, que rechaza C0 y DEL. C1, `U+2028` y las marcas bidi pasan: no rompen la línea JSON, aunque pueden alterar cómo se ve en una terminal.
+- **Ids del contexto fuera de límite (QA L-3):** con un `tenantId` de más de 128 caracteres o con caracteres de control, el evento se rechaza. Esos límites se validan al resolver el contexto, en 02-auth y 03-tenants, no aquí.
+- **Contexto inválido:** no se registra un evento con `tenantId = null`, que significa «operación de plataforma». Quien audita deja solo un aviso sin ids, como `recordRoleAudit` en 05-rbac.
+
 ## Adaptadores
 
 - `LogAuditSink`: el de runtime hasta que haya persistencia (ADR-009, D-14). Una línea en el log con `actorType`, `actorId` y el resto de campos.
-- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería.
+- `InMemoryAuditRepository` (`@app/audit/testing/in-memory-audit.repository`): **solo para Jest**. No está en el índice ni en el build de la librería, y ESLint prohíbe importar `testing/` fuera de `*.spec.ts`.
 
-## Mutaciones comprobadas (BE-12-001)
+## Mutaciones comprobadas (BE-12-001 y BE-12-001-FIX)
 
-Son 27. Cada cambio, aplicado por separado, hace fallar al menos un test de `libs/audit` o, en los de 05-rbac, de `role-grant.authorizer.spec.ts`:
+Son 39. Cada cambio, aplicado por separado, hace fallar al menos un test de `libs/audit` o, en los de 05-rbac, de `role-grant.authorizer.spec.ts` o `record-role-audit.spec.ts`:
 
 - **Cambios** (5): copiar el elemento completo; no validar el formato del campo; no acotar su longitud; no acotar la lista; aceptar cualquier tipo de cambio.
+- **Motivo y `resourceId`** (4): `reason` sin ancla final; `reason` sin longitud máxima; `resourceId` de 256; `resourceId` de 258.
 - **Evento** (4): conservar propiedades extra del intento; conservarlas del actor; aceptar un tenant inválido; tratar un motivo vacío como éxito.
 - **Catálogo** (3): no comprobar la acción; no comprobar el recurso; lista ampliable en ejecución.
 - **`requestId`** (2): no validarlo; no tomarlo de `RequestContext`.
-- **Fallos** (4): sink que lanza, tratado como evento rechazado; rechazo del sink sin capturar; mensaje del error en el log; fallo del log propagado.
+- **Fallos** (7): `errorName` sin validar; sin ancla final; de 65 caracteres; sink que lanza, tratado como evento rechazado; rechazo del sink sin capturar; mensaje del error en el log; fallo del log propagado.
 - **`LogAuditSink`** (2): escribir el evento entero; no copiar los cambios.
 - **Adaptador en memoria** (4): una empresa ve eventos sin empresa; plataforma ve todo; devolver lo guardado sin copiar; exportarlo en el índice.
-- **05-rbac** (3): actor `platform`; atribuir el intento con un contexto inválido; no pasar el motivo.
+- **05-rbac** (8): actor `platform`; no pasar el motivo; registrar un evento con un contexto inválido; y en su aviso: añadir un id del contexto, omitir el motivo, omitir el `requestId`, no validarlo, o propagar un fallo del log.

@@ -24,7 +24,10 @@ export type DiscardedAuditField =
   'actor.id' | 'resourceId' | 'companyId' | 'changes';
 
 const MAX_ID_LENGTH = 128;
-/** Un recurso compuesto son dos ids: `<membershipId>/<roleId>`. */
+/**
+ * Un recurso compuesto son dos ids de 128 y la barra, `<membershipId>/<roleId>`:
+ * 257, el mismo límite que el filtro `resourceId` de contracts/API.md §13.2.
+ */
 const MAX_RESOURCE_ID_LENGTH = 2 * MAX_ID_LENGTH + 1;
 const REASON_FORMAT = /^[a-z][a-z0-9_]{0,63}$/;
 

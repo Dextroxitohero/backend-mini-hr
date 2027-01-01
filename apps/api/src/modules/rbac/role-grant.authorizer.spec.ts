@@ -376,19 +376,18 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     expect(record).not.toHaveBeenCalled();
   });
 
-  it('con un contexto inválido deniega y no le atribuye el intento', async () => {
+  it('con un contexto inválido deniega y no registra el evento', async () => {
     const record = jest.fn().mockResolvedValue(undefined);
     const grants = await authorizer(record);
+    const warned = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockReturnValue(undefined);
     const invalid = { ...ACTOR, tenantId: '' };
     expect(errorOf(() => grants.assertCanCreateRole(invalid, ROLE)).code).toBe(
       'FORBIDDEN',
     );
-    expect(record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        actor: { type: 'user', id: null },
-        tenantId: null,
-      }),
-    );
+    expect(record).not.toHaveBeenCalled();
+    expect(warned).toHaveBeenCalledTimes(1);
   });
 
   describe('si el AuditSink falla, la denegación se mantiene', () => {

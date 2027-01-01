@@ -5,6 +5,7 @@ import type { AuditSink } from './audit-sink';
 import { AuditEventError, buildAuditEvent } from './build-audit-event';
 
 const logger = new Logger('AuditSink');
+const ERROR_NAME_FORMAT = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /**
  * Registra una operación, con el `reason` de la denegación o sin él si se
@@ -34,7 +35,7 @@ export function recordAudit(
         msg: 'audit sink failed',
         action,
         ...(event.reason && { reason: event.reason }),
-        errorName: error instanceof Error ? error.name : typeof error,
+        errorName: errorNameOf(error),
       }));
     try {
       sink.record(event).catch(onFailure);
@@ -47,6 +48,15 @@ export function recordAudit(
       ...(error instanceof AuditEventError && { field: error.field }),
     }));
   }
+}
+
+/** `name` lo puede poner cualquiera: solo sale si es un identificador corto. */
+function errorNameOf(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const name: unknown = error.name;
+  return typeof name === 'string' && ERROR_NAME_FORMAT.test(name)
+    ? name
+    : 'Error';
 }
 
 function logError(entry: () => object): void {

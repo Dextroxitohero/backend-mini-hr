@@ -236,6 +236,9 @@ describe('recordAudit: datos inválidos', () => {
     ['motivo null', {}, null, 'reason'],
     ['motivo en texto libre', {}, 'El valor privado', 'reason'],
     ['motivo que no es texto', {}, ['role_in_use'], 'reason'],
+    ['motivo con salto final', {}, 'role_in_use\n', 'reason'],
+    ['motivo seguido de texto', {}, 'role_in_use valor privado', 'reason'],
+    ['motivo de 65 caracteres', {}, 'a'.repeat(65), 'reason'],
   ])('%s: no registra el evento y avisa', (_label, change, reason, field) => {
     expect(record({ ...ATTEMPT, ...change }, reason)).toEqual([]);
     expect(logged.mock.calls).toEqual([
@@ -256,12 +259,6 @@ describe('recordAudit: datos inválidos', () => {
       { resourceId: null },
       'resourceId',
     ],
-    [
-      'resourceId largo',
-      { resourceId: 'x'.repeat(258) },
-      { resourceId: null },
-      'resourceId',
-    ],
     ['companyId', { companyId: 'e\n1' }, { companyId: null }, 'companyId'],
   ])('%s: queda en null y avisa', (_label, change, expected, field) => {
     expect(record({ ...ATTEMPT, ...change })).toEqual([
@@ -278,9 +275,25 @@ describe('recordAudit: datos inválidos', () => {
     ]);
   });
 
-  it('un recurso compuesto admite dos ids de 128 caracteres', () => {
+  it('admite un motivo de 64 caracteres', () => {
+    const reason = 'a'.repeat(64);
+    expect(record(ATTEMPT, reason)).toEqual([
+      { ...ATTEMPT, requestId: 'req-1', outcome: 'denied', reason },
+    ]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('resourceId: admite 257 caracteres (dos ids de 128) y no 258', () => {
     const resourceId = `${'m'.repeat(128)}/${'r'.repeat(128)}`;
+    expect(resourceId).toHaveLength(257);
     expect(record({ ...ATTEMPT, resourceId })[0].resourceId).toBe(resourceId);
+    expect(logged).not.toHaveBeenCalled();
+
+    const tooLong = `${resourceId}r`;
+    expect(record({ ...ATTEMPT, resourceId: tooLong })[0].resourceId).toBe(
+      null,
+    );
+    expect(logged).toHaveBeenCalledTimes(1);
   });
 
   it('sin intento, o con uno que falla al leerlo, tampoco lanza', () => {
@@ -329,6 +342,27 @@ describe('recordAudit: fallos del sink (regla 4)', () => {
     );
     await new Promise(setImmediate);
     expect(logged.mock.calls).toEqual(entries.map((entry) => [entry]));
+  });
+
+  it.each<[string, unknown, string]>([
+    ['un identificador', 'P2002_Error', 'P2002_Error'],
+    ['64 caracteres', 'E'.repeat(64), 'E'.repeat(64)],
+    ['65 caracteres', 'E'.repeat(65), 'Error'],
+    ['vacío', '', 'Error'],
+    ['texto libre', `TypeError ${SECRET}`, 'Error'],
+    ['salto final', 'TypeError\n', 'Error'],
+    ['correo', 'ana@example.test', 'Error'],
+    ['cifra inicial', '12345678901', 'Error'],
+    ['no es texto', ['TypeError'], 'Error'],
+  ])('errorName, %s', async (_label, name, errorName) => {
+    const error = Object.assign(new Error(SECRET), { name });
+    recordAudit(
+      { record: () => Promise.reject(error) },
+      ATTEMPT,
+      'role_in_use',
+    );
+    await new Promise(setImmediate);
+    expect(logged.mock.calls).toEqual([[{ ...failure, errorName }]]);
   });
 
   it('tampoco lanza si además falla el log', async () => {
