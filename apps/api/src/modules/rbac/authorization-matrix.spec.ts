@@ -9,7 +9,7 @@ import {
 import type { AuthorizationIdentity, RoleRecord } from '@app/authz';
 import { configureHttpApp } from '../../http-app';
 import { buildOpenApiDocument } from '../../openapi';
-import { AuditSink } from './audit/audit-sink';
+import { AuditSink } from '@app/audit';
 import type { TargetMembership } from './domain/role-grant.policy';
 import { RbacModule } from './rbac.module';
 import {
@@ -509,7 +509,10 @@ describe('matriz de autorización: rutas de rbac (BE-05-010)', () => {
       );
       expect(res.body).toMatchObject({ assignedBy: 'usuario-a' });
       expect(record).toHaveBeenCalledWith(
-        expect.objectContaining({ actorId: 'usuario-a', tenantId: 'tenant-a' }),
+        expect.objectContaining({
+          actor: { type: 'user', id: 'usuario-a' },
+          tenantId: 'tenant-a',
+        }),
       );
     });
   });

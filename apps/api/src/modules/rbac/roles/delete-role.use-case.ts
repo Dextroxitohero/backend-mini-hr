@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { AuditSink } from '@app/audit';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
-import { AuditSink } from '../audit/audit-sink';
-import { recordAudit } from '../audit/record-audit';
+import { recordRoleAudit } from '../record-role-audit';
 import { RoleGrantAuthorizer } from '../role-grant.authorizer';
 import { tenantIdOf } from './role-write';
 import { RoleRepository, RoleUsageRepository } from './role.repository';
@@ -30,7 +30,7 @@ export class DeleteRoleUseCase {
     // Otra petición lo asignó o lo eliminó después de leerlo.
     this.grants.assertRoleNotInUse(context, role, result === 'in_use');
     if (result === 'not_found') throw new AppException('NOT_FOUND');
-    recordAudit(this.audit, context, {
+    recordRoleAudit(this.audit, context, {
       action: 'role.delete',
       resourceType: 'role',
       resourceId: role.id,

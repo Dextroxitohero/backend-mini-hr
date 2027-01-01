@@ -9,7 +9,7 @@ import { ERROR_CATALOG } from '@app/common';
 import { configureHttpApp } from '../../../http-app';
 import { buildOpenApiDocument } from '../../../openapi';
 import type { ExcludedAssignment } from '../active-administrator.repository';
-import { AuditSink } from '../audit/audit-sink';
+import { AuditSink } from '@app/audit';
 import { isAdministratorRole } from '../domain/administrator-role';
 import { RBAC_ERRORS } from '../domain/rbac-errors';
 import type { TargetMembership } from '../domain/role-grant.policy';
@@ -498,7 +498,7 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
   const audited = (...events: object[]) =>
     events.map((event) => [
       {
-        actorId: 'usuario-a',
+        actor: { type: 'user', id: 'usuario-a' },
         tenantId: 'tenant-a',
         requestId: 'req-1',
         ...event,

@@ -37,6 +37,15 @@
         "tsConfigPath": "apps/worker/tsconfig.app.json"
       }
     },
+    "audit": {
+      "type": "library",
+      "root": "libs/audit",
+      "entryFile": "index",
+      "sourceRoot": "libs/audit/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/audit/tsconfig.lib.json"
+      }
+    },
     "authz": {
       "type": "library",
       "root": "libs/authz",

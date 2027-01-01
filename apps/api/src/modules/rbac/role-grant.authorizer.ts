@@ -1,11 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import { AuditSink } from '@app/audit';
 import { PermissionCatalog } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
 import type { ActiveAdministratorRepository } from './active-administrator.repository';
-import { AuditSink } from './audit/audit-sink';
-import { recordAudit } from './audit/record-audit';
-import type { AuditAttempt } from './audit/record-audit';
 import { isAdministratorRole } from './domain/administrator-role';
 import type { AdministratorCandidate } from './domain/administrator-role';
 import { rbacException } from './domain/rbac-errors';
@@ -27,6 +25,8 @@ import type {
   TargetMembership,
   TargetRole,
 } from './domain/role-grant.policy';
+import { recordRoleAudit } from './record-role-audit';
+import type { RoleAuditAttempt } from './record-role-audit';
 
 /** Datos leídos en la misma transacción que revoca. */
 export interface RevocationState {
@@ -189,10 +189,10 @@ export class RoleGrantAuthorizer {
   private enforce(
     actor: AuthorizationContext,
     denial: GrantDenial | undefined,
-    attempt: AuditAttempt,
+    attempt: RoleAuditAttempt,
   ): void {
     if (!denial) return;
-    recordAudit(this.audit, actor, attempt, denial.reason);
+    recordRoleAudit(this.audit, actor, attempt, denial.reason);
     throw toException(denial);
   }
 }
@@ -200,7 +200,7 @@ export class RoleGrantAuthorizer {
 const revocationOf = (
   role: TargetRole,
   membership: TargetMembership,
-): AuditAttempt => ({
+): RoleAuditAttempt => ({
   action: 'role-assignment.delete',
   resourceType: 'role-assignment',
   resourceId: `${membership.membershipId}/${role.id}`,

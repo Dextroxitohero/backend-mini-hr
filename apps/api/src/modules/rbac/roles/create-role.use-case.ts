@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { AuditSink } from '@app/audit';
 import type { AuthorizationContext } from '@app/authz';
-import { AuditSink } from '../audit/audit-sink';
-import { recordAudit } from '../audit/record-audit';
+import { recordRoleAudit } from '../record-role-audit';
 import { RoleGrantAuthorizer } from '../role-grant.authorizer';
 import type { CreateRoleInput } from './role-input';
 import { nameTaken, tenantIdOf, toNaming } from './role-write';
@@ -31,7 +31,7 @@ export class CreateRoleUseCase {
       permissionKeys,
     });
     if (result.status === 'name_taken') throw nameTaken();
-    recordAudit(this.audit, context, {
+    recordRoleAudit(this.audit, context, {
       action: 'role.create',
       resourceType: 'role',
       resourceId: result.role.id,

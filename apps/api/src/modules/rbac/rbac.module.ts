@@ -1,10 +1,9 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { AuditSink, LogAuditSink } from '@app/audit';
 import { AuthzModule, PermissionsGuard } from '@app/authz';
 import type { AuthzModuleOptions } from '@app/authz';
-import { AuditSink } from './audit/audit-sink';
-import { LogAuditSink } from './audit/log-audit-sink';
 import { ListPermissionsUseCase } from './list-permissions.use-case';
 import { PermissionsController } from './permissions.controller';
 import { RoleGrantAuthorizer } from './role-grant.authorizer';
@@ -68,7 +67,7 @@ export class RbacModule {
           provide: RoleAssignmentRepository,
           useClass: UnavailableRoleGrantStore,
         },
-        // Solo log hasta que exista 12-audit.
+        // Solo log hasta que haya persistencia (ADR-009).
         { provide: AuditSink, useClass: LogAuditSink },
         // Global: protege las rutas de todos los módulos de la aplicación.
         { provide: APP_GUARD, useClass: PermissionsGuard },

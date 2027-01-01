@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { AuditSink } from '@app/audit';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
-import { AuditSink } from '../audit/audit-sink';
-import { recordAudit } from '../audit/record-audit';
+import { recordRoleAudit } from '../record-role-audit';
 import { RoleGrantAuthorizer } from '../role-grant.authorizer';
 import { RoleGrantTransactions } from '../role-grant.transactions';
 import { tenantIdOf } from './role-write';
@@ -49,7 +49,7 @@ export class ChangeRolePermissionsUseCase {
       },
     );
     if (changed) {
-      recordAudit(this.audit, context, {
+      recordRoleAudit(this.audit, context, {
         action: 'role.permissions.update',
         resourceType: 'role',
         resourceId: role.id,

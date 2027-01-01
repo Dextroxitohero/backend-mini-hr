@@ -177,7 +177,7 @@ Los códigos `RBAC_*` se definen solo en `domain/rbac-errors.ts` y se lanzan con
 
 ## Auditoría
 
-`AuditSink` es el puerto de auditoría hasta que exista 12-audit. En runtime es `LogAuditSink`, que escribe una línea en el log estructurado. Cada evento registra quién, qué y sobre qué recurso, sin claves de permiso ni nombres. `outcome` es `succeeded` en un cambio ya guardado y `denied` en un intento denegado, que lleva además el motivo (`reason`).
+Los eventos son los de `@app/audit` (12-audit, `libs/audit/README.md`). En runtime, hasta que haya persistencia (ADR-009), `AuditSink` es `LogAuditSink`, que escribe una línea en el log estructurado. Cada evento registra quién, qué y sobre qué recurso, sin claves de permiso ni nombres. `outcome` es `succeeded` en un cambio ya guardado y `denied` en un intento denegado, que lleva además el motivo (`reason`).
 
 | `action`                  | `resourceType`    | `resourceId`                       |
 | ------------------------- | ----------------- | ---------------------------------- |
@@ -188,11 +188,11 @@ Los códigos `RBAC_*` se definen solo en `domain/rbac-errors.ts` y se lanzan con
 | `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>`          |
 | `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>`          |
 
-Estos nombres pueden cambiar en 12-audit, que los unificará con los del frontend (D-12).
+Las acciones están en el catálogo cerrado de `@app/audit`. `actor.type` es siempre `user`, con el `userId` del contexto (`null` si el contexto no es válido).
 
 No se auditan las lecturas, un `404` porque el repositorio no encontró el rol, los errores de validación, un nombre repetido ni un `403` del guard.
 
-Se registra con `recordAudit`, que no espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; 12-audit debe guardarlo en la misma transacción.
+Se registra con `recordRoleAudit` (`record-role-audit.ts`), que toma el actor y el tenant del contexto y llama a `recordAudit`. No espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; cuando haya persistencia se decidirá si se guarda en la misma transacción (D-14).
 
 ## Matriz de autorización (BE-05-010)
 

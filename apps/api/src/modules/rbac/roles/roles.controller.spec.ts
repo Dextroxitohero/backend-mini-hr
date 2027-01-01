@@ -7,8 +7,7 @@ import type { AuthorizationContext } from '@app/authz';
 import { ERROR_CATALOG } from '@app/common';
 import { configureHttpApp } from '../../../http-app';
 import { buildOpenApiDocument } from '../../../openapi';
-import { AuditSink } from '../audit/audit-sink';
-import { LogAuditSink } from '../audit/log-audit-sink';
+import { AuditSink, LogAuditSink } from '@app/audit';
 import { RBAC_ERRORS } from '../domain/rbac-errors';
 import { roleNameKey } from '../domain/role-name';
 import { RbacModule } from '../rbac.module';
@@ -296,7 +295,7 @@ describe('/api/v1/roles (BE-05-005)', () => {
   const audited = (event: object) => [
     [
       {
-        actorId: 'usuario-a',
+        actor: { type: 'user', id: 'usuario-a' },
         tenantId: 'tenant-a',
         requestId: 'req-1',
         resourceType: 'role',
@@ -1125,7 +1124,6 @@ describe('/api/v1/roles en runtime, sin persistencia (ADR-009)', () => {
     const log = jest.spyOn(logger, 'log').mockReturnValue(undefined);
     const warn = jest.spyOn(logger, 'warn' as never);
     const event = {
-      actorId: 'usuario-a',
       action: 'role.create',
       resourceType: 'role',
       resourceId: 'r-1',
@@ -1133,8 +1131,20 @@ describe('/api/v1/roles en runtime, sin persistencia (ADR-009)', () => {
       requestId: 'req-1',
       outcome: 'succeeded',
     } as const;
-    await sink.record(event);
-    expect(log.mock.calls).toEqual([[{ msg: 'audit event', ...event }]]);
+    await sink.record({
+      ...event,
+      actor: { type: 'user', id: 'usuario-a' },
+    });
+    expect(log.mock.calls).toEqual([
+      [
+        {
+          msg: 'audit event',
+          actorType: 'user',
+          actorId: 'usuario-a',
+          ...event,
+        },
+      ],
+    ]);
     expect(warn).not.toHaveBeenCalled();
   });
 

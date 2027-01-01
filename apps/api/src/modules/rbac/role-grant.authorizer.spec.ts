@@ -7,9 +7,8 @@ import {
   RequestContext,
   normalizeException,
 } from '@app/common';
-import { AuditSink } from './audit/audit-sink';
-import type { AuditEvent } from './audit/audit-sink';
-import { LogAuditSink } from './audit/log-audit-sink';
+import { AuditSink, LogAuditSink } from '@app/audit';
+import type { NewAuditEvent } from '@app/audit';
 import { RBAC_ERRORS, rbacException } from './domain/rbac-errors';
 import type { RbacErrorCode } from './domain/rbac-errors';
 import { RbacModule } from './rbac.module';
@@ -49,7 +48,7 @@ type AttemptCase = [
   string,
   (grants: RoleGrantAuthorizer) => void,
   { status: number; code: string },
-  Partial<AuditEvent>,
+  Partial<NewAuditEvent>,
 ];
 
 /** Con el `AuditSink` indicado o, sin él, con el de runtime. */
@@ -266,7 +265,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         [
           {
             ...event,
-            actorId: 'usuario-a',
+            actor: { type: 'user', id: 'usuario-a' },
             tenantId: 'tenant-a',
             requestId: 'req-1',
             outcome: 'denied',
@@ -321,7 +320,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
           expect(responses).toStrictEqual([missing, missing]);
         }
       }
-      const audited = record.mock.calls as [AuditEvent][];
+      const audited = record.mock.calls as [NewAuditEvent][];
       const perMembership = roles.length * 2;
       expect(audited.map(([{ reason }]) => reason)).toEqual([
         ...Array<string>(2 * perMembership).fill('company_not_held'),
@@ -385,7 +384,10 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
       'FORBIDDEN',
     );
     expect(record).toHaveBeenCalledWith(
-      expect.objectContaining({ actorId: null, tenantId: null }),
+      expect.objectContaining({
+        actor: { type: 'user', id: null },
+        tenantId: null,
+      }),
     );
   });
 
@@ -445,8 +447,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     jest
       .spyOn(Logger.prototype, 'warn')
       .mockImplementation((message: unknown) => json.warn(message));
-    const event: AuditEvent = {
-      actorId: 'usuario-a',
+    const event: Omit<NewAuditEvent, 'actor'> = {
       action: 'role.create',
       resourceType: 'role',
       resourceId: null,
@@ -462,7 +463,11 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     const sink = module.get(AuditSink);
     expect(sink).toBeInstanceOf(LogAuditSink);
     const extra = { permissions: ['roles:read'], email: 'a@example.test' };
-    await sink.record({ ...event, ...extra });
+    await sink.record({
+      ...event,
+      ...extra,
+      actor: { type: 'user', id: 'usuario-a' },
+    } as NewAuditEvent);
 
     expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([
       {
@@ -470,6 +475,8 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         level: 'warn',
         service: 'api',
         msg: 'audit event',
+        actorType: 'user',
+        actorId: 'usuario-a',
         ...event,
       },
     ]);

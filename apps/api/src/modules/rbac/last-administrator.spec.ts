@@ -162,7 +162,7 @@ describe('último administrador activo (BE-05-008)', () => {
     expect(record.mock.calls).toEqual([
       [
         {
-          actorId: 'usuario-a',
+          actor: { type: 'user', id: 'usuario-a' },
           tenantId: 'tenant-a',
           requestId: 'req-1',
           action: 'role-assignment.delete',
