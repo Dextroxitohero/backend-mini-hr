@@ -1,38 +1,8 @@
 import { types } from 'node:util';
-import {
-  CREDENTIAL_HEADER,
-  ENCODED_ENYE_PATTERN,
-  REDACTED,
-  redactText,
-} from './redact-text';
+import { CREDENTIAL_HEADER, REDACTED, redactText } from './redact-text';
+import { isSensitiveKey, wordsOf } from './sensitive-key';
 
-export { REDACTED };
-
-/**
- * Claves cuyo valor nunca se registra (sin mayúsculas ni tildes y por
- * fragmento): contraseñas, secretos, tokens, cookies, cabeceras de auth,
- * cadenas de conexión, biometría y firmas.
- */
-const SENSITIVE_FRAGMENT =
-  /pass(word)?|pwd|contraseni?a|secret|token|authorization|cookie|(api|private|access|signing|encryption)[-_. ]?key|credential|session|(database|redis)[-_. ]?url|biometr|huella|fingerprint|signature|svix/i;
-
-/**
- * Siglas sensibles. Solo cuentan al principio o al final de una palabra de la
- * clave: por fragmento, `footprint` y `rootPath` contienen `otp`, `recurPayment`
- * contiene `curp`, `transSize` contiene `nss` y `recordsNumber` contiene `dsn`.
- * Dentro de una palabra en minúsculas (`smsotpcode`), solo ante un sufijo
- * conocido; `ootp` queda fuera por `root` y `foot`.
- */
-const SENSITIVE_ACRONYM =
-  /^(otp|dsn|curp|rfc|nss|clabe)|(otp|dsn|curp|rfc|nss|clabe)\d*$|((?<!o)otp|dsn|curp|rfc|nss|clabe)(code|codigo|value|valor|hash|number|numero)/i;
-
-/**
- * `pin` y `nip` solo como palabra completa, en plural, numerados o pegados a un
- * prefijo o sufijo conocido (`userpin`, `pincode`): por fragmento, `spinner`,
- * `mapping` o `snippet` los contienen. `clave` no en `enclave` ni similares.
- */
-const SENSITIVE_WORD =
-  /^(user|usuario|employee|empleado|new|nuevo)?(pin|nip)(code|codigo|value|valor|hash|number|numero)?s?\d*$|^(?!(en|con|auto)claves?$).*clave/i;
+export { REDACTED, isSensitiveKey };
 
 /** Objetos de autenticación, en los que `code` es un código de un solo uso. */
 const AUTH_WORD = /^(auth|oauth2?|authentication|login|signin|mfa|2fa|totp)$/i;
@@ -70,17 +40,6 @@ function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value) ?? 'null') + 1;
 }
 
-/**
- * `userRFC_code` → `user`, `RFC`, `code`. Una sigla seguida de otra palabra da
- * además sus partes: `SMSOTPCode` → `SMSOTPCode`, `SMSOTP`, `Code`. Se conserva
- * la entera porque en `OTPcode` el corte caería en `OT` + `Pcode`.
- */
-function wordsOf(key: string): string[] {
-  return key
-    .split(/(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+/)
-    .flatMap((word) => [word, ...word.split(/(?<=[A-Z])(?=[A-Z][a-z])/)]);
-}
-
 /** `name`, con tantos `_` delante como hagan falta para no estar en `used`. */
 export function freeName(
   name: string,
@@ -89,20 +48,6 @@ export function freeName(
   let free = name;
   while (used.has(free)) free = `_${free}`;
   return free;
-}
-
-export function isSensitiveKey(key: string): boolean {
-  // `contraseña` y `contrase%C3%B1a` → `contrasena`, `biométrico` → `biometrico`.
-  const plain = key
-    .replace(ENCODED_ENYE_PATTERN, 'n')
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '');
-  return (
-    SENSITIVE_FRAGMENT.test(plain) ||
-    wordsOf(plain).some(
-      (word) => SENSITIVE_ACRONYM.test(word) || SENSITIVE_WORD.test(word),
-    )
-  );
 }
 
 /** Campos registrados de un error; `cause` y `errors` solo si existen. */

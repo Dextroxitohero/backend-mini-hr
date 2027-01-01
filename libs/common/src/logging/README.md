@@ -4,7 +4,7 @@
 
 ## Qué se redacta
 
-- **Por clave** (`redact.ts`): el valor completo pasa a `[REDACTED]`.
+- **Por clave** (`sensitive-key.ts`, `redact.ts`): el valor completo pasa a `[REDACTED]`.
   - Por fragmento, sin distinguir mayúsculas ni tildes: contraseñas (`password`, `pwd`, `contraseña`, `contrasenia`), secretos, tokens, `authorization`, cookies, `apiKey`, `privateKey`, `accessKey`, `signingKey`, `encryptionKey`, credenciales, sesión, URL de base de datos y Redis, `biometr*`, `huella`, `fingerprint`, `signature`, `svix*`. Los compuestos admiten `-`, `_`, `.` o un espacio (`api.key`).
   - Siglas `otp`, `dsn`, `curp`, `rfc`, `nss`, `clabe`: solo al principio o al final de una palabra de la clave. Así `footprint` o `rootPath` (contienen `otp`) se registran. Una sigla pegada a otra palabra también cuenta (`SMSOTPCode`), y en minúsculas si la sigue un sufijo conocido (`smsotpcode`, `employeecurphash`).
   - `pin` y `nip`: solo como palabra completa (`userPin`, `pin_code`), en plural, numerados (`pins`, `pin2`) o pegados a un prefijo o sufijo conocido (`userpin`, `pincode`); no `spinner`, `pinned` ni `snippet`. `clave`: en cualquier palabra salvo `enclave`, `conclave` y `autoclave`; también redacta claves de catálogo como `claveProdServ`.
@@ -13,13 +13,14 @@
   - `Bearer <token>` y `Basic <base64>`, también codificados (`%20Bearer%20x`), escapados (`Bearer \"x\"`), entre corchetes (`Bearer [x]`, `Bearer%5Bx%5D`) o con `:`, `=` o `+`. `basic auth` y otras palabras corrientes se conservan.
   - JWT/JWE, firmas `v1,<base64>` (también con `%2B`, `%2F`) y cabeceras `svix-*` o `svix_*`.
   - `password=x`, `pwd=x`, `secret=x`, `token=x` y similares, con `=` o `:`, con prefijo o sufijo (`REDIS_PASSWORD`) y dentro de JSON. También claves compuestas con `=` o entre comillas (`password.value=x`, `password[a][b]=x`, `user[password]=x`, con cualquier número de tramos) y codificadas en URL (`contrase%C3%B1a=x`, `CONTRASE%C3%91A=x`, `password%5B%5D=x`). `authorization_code=x`, también.
-  - `"nip"` y `"pin"` como clave entre comillas con un valor JSON detrás (`"pin":"1234"`, `\"nip\":1234`). **Decisión del Spec Owner (L-5):** entre comillas la clave es inequívoca; en una frase (`pin: x`), no.
-  - `Cookie: a=x; b=y` y `Set-Cookie` con todos sus pares y atributos, y `cookie=x`.
+  - Cualquier clave entre comillas que sea sensible como clave de objeto (la misma lista: `"pin"`, `"userPin"`, `"otp"`, `"curp"`, `"signature"`, `"clave"`...), con un valor JSON detrás (`"pin":"1234"`, `\"nip\":1234`). **Decisión del Spec Owner (L-5 de FIX2 y L-2 de FIX3):** entre comillas la clave es inequívoca; en una frase (`pin: x`), no.
+  - `pin` y `nip` sin comillas solo en la forma de `util.inspect`: tras `{` o `,` y con un valor entre comillas o numérico (`{ pin: '1234' }`).
+  - `Cookie: a=x; b=y` y `Set-Cookie` con todos sus pares y atributos, y `cookie=x`. El valor acaba antes de otra cabecera (`; host: h`) y de una clave sensible cuyo valor sigue más allá (`cookie: a=1; authorization: ApiKey x`), que se redacta aparte. Lo mismo vale para `Authorization`.
   - En un arreglo de cabeceras en texto, el valor entre comillas que sigue al nombre de una con credencial: `'authorization', 'x'`.
   - Un objeto o arreglo bajo una de esas claves se redacta hasta su cierre real, contando niveles y saltando los textos; si no se cierra, hasta el final. Cuenta lo que `util.inspect` antepone (`Foo {…}`, `Map(1) {…}`, `[Object: null prototype] {…}`, `<ref *1> {…}`, `<Buffer …>`) y los textos que parte en varias líneas con `+`.
-  - `Authorization: x`, `Authorization: <esquema> x` y todos sus parámetros (`Digest`, `AWS4-HMAC-SHA256` con `SignedHeaders=a;b`), también codificados. Fuera de esa cabecera, `Signature=x` y `X-Amz-Signature=x`. De `Bearer` y `Basic` se conserva el nombre del esquema.
+  - `Authorization: x`, `Authorization: <esquema> x` y todos sus parámetros (`Digest`, `AWS4-HMAC-SHA256` con `SignedHeaders=a;b`), también codificados. Fuera de esa cabecera, `Signature=x`, `X-Amz-Signature=x` y `X-Amz-Signature: x`. De `Bearer` y `Basic` se conserva el nombre del esquema.
   - `scheme://usuario:clave@host` → `scheme://[REDACTED]@host`. Se respeta el `***` que ya dejó `sanitizeError`.
-- **Arreglos de cabeceras** (`redact.ts`): en `rawHeaders`, `headers` y similares, con nombre y valor alternos o en parejas, el valor que sigue a un nombre sensible. En cualquier otro arreglo, solo tras una cabecera inequívoca (`authorization`, `cookie`, `set-cookie`, `svix-*`, `x-*token*`...) en posición par.
+- **Arreglos de cabeceras** (`redact.ts`): en `rawHeaders`, `headers` y similares, con nombre y valor alternos o en parejas, el valor que sigue a un nombre sensible. En cualquier otro arreglo, solo tras una cabecera inequívoca (`authorization`, `cookie`, `set-cookie`, `svix-*`, `x-*token*`...) en posición par. También en una lista de nombres: de `{ allowedHeaders: ['authorization', 'x-request-id'] }` se pierde el segundo.
 - **Errores**: `name`, `message`, `stack`, `cause` (recursivo) y `AggregateError.errors`.
 - **Binarios** (`Buffer`, `Uint8Array`... y `{type:'Buffer',data:[…]}`): solo su tamaño.
 - **Arreglos y envoltorios**: un arreglo se copia a un `Array` simple, sin subclase ni `toJSON`; `new String(x)` y similares se registran como el valor que envuelven.
@@ -44,8 +45,11 @@ El texto se recorta después de redactar: al revés, un token partido dejaría d
 
 ## Qué no cubre
 
-- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x`, `pin: x` o `nip: x` en un mensaje (`clave` también nombra permisos y catálogos). `{ pin: 1 }` de `util.inspect`, sin comillas, tampoco.
-- Un `Error` bajo una clave sensible en una salida de `util.inspect` (`secret: Error: x`): solo se redacta el nombre de la clase. Tampoco las propiedades añadidas a un `new String(x)`.
+- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x`, `pin: x` o `nip: x` en un mensaje (`clave` también nombra permisos y catálogos). Con la forma de `util.inspect` y sin comillas solo se cubren `pin` y `nip`: `{ otp: '1' }` o `{ curp: 'x' }` se registran.
+- Un `Error` bajo una clave sensible en una salida de `util.inspect` (`secret: Error: x`): solo se redacta el nombre de la clase. Tampoco las propiedades añadidas a un `new String(x)` ni lo que escribe un `inspect.custom` con espacios.
+- Un tramo de clave con espacios, puntos o letras acentuadas entre corchetes (`password[a b]=x`, `password[a.b]=x`, `password[ñ]=x`).
+- Cookies mal formadas: con espacios junto al `=` (`Cookie: a = x`) o con JSON sin codificar (`Cookie: c={"k":"x"}`).
+- Cabeceras como objetos `{"name":"authorization","value":"x"}`: el nombre y el valor son campos distintos.
 - `password:` con el valor en la línea siguiente, y claves compuestas sin comillas con `:` (`password.value: x`): se confunden con `token.service.js:12`.
 - Valores sin comillas en un texto: llegan hasta el primer espacio, comilla, `&`, `,` o `;`. En `password=a,b` queda `b`.
 - URL HTTP cuya clave parece un puerto y sigue con `/`, `?` o `#` (`http://u:1234/x@h`): es indistinguible de `host:puerto/ruta`. Tampoco una URL entera codificada (`redis%3A%2F%2F…`).
@@ -93,3 +97,12 @@ BE-12-008-FIX3 añade 73, que también mueren:
 | `Cookie` | un solo par; `&` en cabecera y en query; fecha de `Expires`; coma como separador |
 | Cabeceras en arreglo | quitar la regla en texto o en objetos; posición impar; listas de campos |
 | Vivas en el QA de FIX2 | no cortar en `<` ni en `>`; un solo tramo; no redactar lo pegado tras el cierre |
+
+La ronda 2 de BE-12-008-FIX3 añade 45, que también mueren, y repite 13 de las anteriores sobre el código nuevo:
+
+| Grupo | Mutaciones |
+|---|---|
+| Corte de `Cookie` y `Authorization` | no cortar; cortar solo esos valores o no hacerlo tras un objeto; cortar siempre o ante una clave sin valor; mirar solo la primera clave; otra cabecera que no corta; dejar a la vista lo pegado a la clave; no reanudar la cookie tras una clave con `=`, o reanudarla tras `:` |
+| `{ pin: '1' }` | quitar `pin` o `nip`; sin exigir `{` o `,`, o solo uno de ellos; cualquier valor; sin números, negativos, textos, acentos graves o comillas escapadas |
+| Claves entre comillas | sin la regla; cualquier clave; solo `nip` y `pin`; sin exigir un valor JSON, o solo textos; `%22`; `X-Amz-Signature:`; quitar `signature`, `session` o `clave` de la lista |
+| Vivas en el QA de la ronda 1 | `session` en las cabeceras `x-*`; `svix-*` en un arreglo; comilla en `signature="x"` |

@@ -1,3 +1,5 @@
+import { ENCODED_ENYE, isSensitiveKey, pct } from './sensitive-key';
+
 /** Marcador que reemplaza valores sensibles en logs. */
 export const REDACTED = '[REDACTED]';
 
@@ -13,9 +15,6 @@ export const MAX_SCANNED_LENGTH = 1_048_576;
 // Sin ReDoS: cada expresión empieza en un literal y consume de una vez todo lo
 // que examina, o falla al salir de un tramo que ningún otro inicio recorre. Las
 // repeticiones que sí podrían solaparse (`(?:25){0,2}`) están acotadas.
-
-// Código `%XX`, también codificado dos o tres veces (`%2520`).
-const pct = (codes: string) => `%(?:25){0,2}(?:${codes})`;
 
 // Principio de palabra. El `0` de `%20` o la `n` de un `\n` escrito con barra no
 // forman parte de la palabra que sigue.
@@ -57,19 +56,26 @@ const SVIX_SIGNATURE = new RegExp(
 // sola vez. El punto no forma parte de la palabra: `token.service.js:12:5` es
 // una posición del stack. `authorization` va aparte: su valor lleva un esquema, y
 // `AuthorizationGuard: x` es el nombre de una clase; `cookie`, también, porque su
-// valor lleva varios pares. `nip` y `pin` solo cuentan como clave entre comillas y
-// con un valor JSON detrás: `pin: x` o `falta el "pin": revisa` son frases.
-const ENCODED_ENYE = `${pct('C3')}${pct('B1|91')}|n(?:${pct('CC')}${pct('83')}|\\\\+u0303)|${pct('F1|D1')}|\\\\+u00[fd]1`;
-/** `ñ` o `Ñ` codificada en URL o escapada en JSON. */
-export const ENCODED_ENYE_PATTERN = new RegExp(ENCODED_ENYE, 'gi');
+// valor lleva varios pares. `nip` y `pin` sin comillas solo cuentan en la forma de
+// `util.inspect`, `{ pin: '1' }`: en una frase, `pin: x` es texto corriente.
 const KEY_QUOTE = `(?:\\\\*["']|${pct('22|27')})`;
 const BLANKS = '(?:[^\\S\\n]|%20)*';
+// Espacios y saltos de línea, también escritos con barra.
+const GAP = '(?:\\s|\\\\[nrt])*';
 const ASSIGN = `(?:[:=]>?|${pct('3A|3D')})`;
 const KEY = new RegExp(
   `(?:authorization(?:[-_]|${pct('2D|5F')})?code|(authorization)(?=(?:[-_]?header)?(?![\\w-]))|(cookies?)(?=(?:[-_]?header)?(?![\\w-]))|` +
-    `(?<=["']|${pct('22|27')})(?:nip|pin)(?=${KEY_QUOTE}${BLANKS}${ASSIGN}${BLANKS}(?:${KEY_QUOTE}|[\\d{[-]))|` +
+    // La condición de detrás no va delante: recorrería los espacios en cada uno.
+    `(?:nip|pin)(?<=[{,]${GAP}(?:nip|pin))(?=:${BLANKS}(?:\\\\*["'\`]|-?\\d))|x-amz-signature|` +
     `pass(?:word|wd|phrase|code)|pwd|contrase(?:ñ|ni|n\u0303?|${ENCODED_ENYE})a|secret|token|credential|` +
     `(?:api|access|private|signing|encryption)(?:[-_. +]|${pct('20|2D|2E|5F')})?key|svix(?:[-_]|${pct('2D|5F')})[a-z])[\\w-]*`,
+  'gi',
+);
+// Cualquier clave entre comillas con un valor JSON detrás (`falta el "pin": revisa`
+// es una frase). Si es sensible lo decide `isSensitiveKey`, como en un objeto.
+const QUOTED_KEY = new RegExp(
+  `(?<=["']|${pct('22|27')})((?:(?!${pct('22|27')})[^"'\\\\\\n]){1,100})` +
+    `${KEY_QUOTE}${BLANKS}${ASSIGN}${BLANKS}(?=${KEY_QUOTE}|[\\d{[-])`,
   'gi',
 );
 // Resto de una clave compuesta: `password.value`, `password[a][b]`,
@@ -83,6 +89,7 @@ const KEY_SEPARATOR = new RegExp(
   `${KEY_QUOTE}?${BLANKS}${ASSIGN}${BLANKS}`,
   'iy',
 );
+const COLON = new RegExp(`:|${pct('3A')}`, 'i');
 // Una clave compuesta sin comillas solo cuenta con `=`: `[TokenService]: x` y
 // `token.js:12` no son claves.
 const PATH_SEPARATOR = new RegExp(
@@ -101,11 +108,12 @@ const QUOTED = `\\\\*(?:"[^"\\n]*"?|'[^'\\n]*'?)`;
 const AUTH_SPACE = `(?:[ \\t+]|${pct('20|09')})`;
 const AUTH_NAME = `[\\w-]+(?:=|${pct('3D')})`;
 const AUTH_PARAM = `${AUTH_NAME}(?:${QUOTED}|${BARE}*(?:;(?!${AUTH_NAME})${BARE}+)*)`;
-const AUTH_PARAMS = `${AUTH_PARAM}(?:${AUTH_SPACE}*[,;]${AUTH_SPACE}*${AUTH_PARAM})*`;
+const AUTH_MORE = `(?:${AUTH_SPACE}*[,;]${AUTH_SPACE}*${AUTH_PARAM})`;
 const AUTH_VALUE = new RegExp(
-  // En `abc+def=` no hay parámetros: es un base64.
-  `[\\w-]+${AUTH_SPACE}+(?!${AUTH_NAME}(?:[\\s,;&]|$))${AUTH_PARAMS}|` +
-    `${BARE}+(?:[ \\t]+(?:${AUTH_PARAMS}|${QUOTED}|${BARE}+))?`,
+  // Con el espacio codificado, solo si es una lista: lo demás cabe en `BARE`. En
+  // `abc+def=` no hay parámetros: es un base64.
+  `[\\w-]+${AUTH_SPACE}+(?!${AUTH_NAME}(?:[\\s,;&]|$))${AUTH_PARAM}${AUTH_MORE}+|` +
+    `${BARE}+(?:[ \\t]+(?:${AUTH_PARAM}${AUTH_MORE}*|${QUOTED}|${BARE}+))?`,
   'iy',
 );
 // Firma fuera de `Authorization`: `X-Amz-Signature=x` o la cabecera AWS4 suelta.
@@ -115,20 +123,30 @@ const SIGNATURE = new RegExp(
 );
 
 // `Cookie: a=x; b=y` y `Set-Cookie: a=x; Expires=Wed, 01 Jan 2027 ...; Secure, b=y`:
-// todos los pares. Tras una coma solo sigue otro par (`Cookie: x, falta y`).
+// todos los pares. Tras una coma solo sigue otro par (`Cookie: x, falta y`), y tras
+// un `;`, cualquier cosa menos otra cabecera (`; host: h`).
 const cookiePairs = (char: string) => {
   const name = `(?:(?!=)${char})+`;
   const date = `[a-z]{3,9}, \\d{1,2}[ -][a-z]{3}[ -]\\d{2,4} [\\d:]{8} GMT`;
   const value = `=(?:${date}|${QUOTED}|(?:${char}|,(?!${name}=)(?=${char}))*)`;
   const pair = `(?:${name}(?:${value})?|${value})`;
-  return new RegExp(
-    `${pair}(?:[ \\t]*(?:;[; \\t]*${pair}|,[ \\t]*${name}${value}))*;?`,
-    'iy',
-  );
+  const semicolon = `;[; \\t]*(?![\\w-]+:(?:\\s|$))`;
+  return {
+    value: new RegExp(
+      `${pair}(?:[ \\t]*(?:${semicolon}${pair}|,[ \\t]*${name}${value}))*`,
+      'iy',
+    ),
+    /** Lo que separa un valor del par siguiente. */
+    separator: new RegExp(
+      `[ \\t]*(?:${semicolon}(?=${char})|,[ \\t]*(?=${name}=))`,
+      'iy',
+    ),
+  };
 };
 // En una cabecera `&` es parte del valor; en `?cookie=x&p=2`, no.
 const COOKIE_HEADER = cookiePairs(`[^\\s"',;]`);
 const COOKIE_PARAM = cookiePairs(BARE);
+type CookiePairs = typeof COOKIE_HEADER;
 
 // Nombre de cabecera con credencial, en un arreglo `[nombre, valor, ...]`. La
 // palabra se busca en una condición, que no retrocede en `x-tokentokentoken...`.
@@ -136,8 +154,6 @@ const HEADER_NAME = `(?:(?:proxy-)?authorization|(?:set-)?cookie|svix-[\\w-]+|x-
 /** Un texto que es, entero, el nombre de una cabecera con credencial. */
 export const CREDENTIAL_HEADER = new RegExp(`^${HEADER_NAME}$`, 'i');
 // `'authorization', 'x'`: la coma entre comillas distingue el par de una frase.
-// Entre ambos puede haber un salto de línea, también escrito con barra.
-const GAP = '(?:\\s|\\\\[nrt])*';
 const HEADER_PAIR = new RegExp(
   `(?<=["']|${pct('22|27')})${HEADER_NAME}${KEY_QUOTE}${GAP}(?:,|${pct('2C')})${GAP}(?=${KEY_QUOTE})`,
   'gi',
@@ -288,19 +304,30 @@ function quotedEnd(text: string, start: number): number {
   }
 }
 
+const NOTHING = /(?!)/y;
+
 /**
- * Final del valor que empieza en `start`; `start` si no hay valor. `special` es
- * el patrón de un valor con espacios (`Authorization`, `Cookie`).
+ * Inicio del tramo sin comillas ni niveles del valor que empieza en `start`, y final
+ * del valor (`start` si no hay). El tramo es todo el valor, lo pegado tras el cierre
+ * de un objeto o nada. `special` es el patrón de un valor con espacios
+ * (`Authorization`, `Cookie`).
  */
-function valueEnd(text: string, start: number, special?: RegExp): number {
-  if (matchEnd(QUOTE, text, start) > start) return quotedEnd(text, start);
-  const buffer = matchEnd(INSPECT_BUFFER, text, start);
-  if (buffer > start) return buffer;
+function valueRange(
+  text: string,
+  start: number,
+  special = BARE_VALUE,
+): [bare: number, end: number] {
+  let end = matchEnd(QUOTE, text, start);
+  if (end > start) end = quotedEnd(text, start);
+  else end = matchEnd(INSPECT_BUFFER, text, start);
+  if (end > start) return [end, end];
   const open = matchEnd(INSPECT_PREFIX, text, start);
   if (text[open] === '{' || text[open] === '[') {
-    return matchEnd(BARE_VALUE, text, nestedEnd(text, open));
+    const bare = nestedEnd(text, open);
+    const tail = special === NOTHING ? NOTHING : BARE_VALUE;
+    return [bare, matchEnd(tail, text, bare)];
   }
-  return matchEnd(special ?? BARE_VALUE, text, start);
+  return [start, matchEnd(special, text, start)];
 }
 
 /** Copia de `text` con cada valor `[start, end)` redactado entre sus comillas. */
@@ -321,36 +348,143 @@ class Redaction {
   }
 }
 
-/** `password=x`, `"token":"x"`, `\"secret\":\"x y\"`, `svix-id: msg_x`. */
-function redactKeyValues(text: string): string {
-  const redaction = new Redaction(text);
+/** Una clave sensible con valor. */
+interface Field {
+  readonly at: number;
+  /** Inicio del valor. */
+  readonly start: number;
+  /** Separada con `=`, como un par de una cookie, y no con `:`. */
+  readonly assigned: boolean;
+  /** Patrón de un valor con espacios. */
+  readonly special?: RegExp;
+  readonly cookie?: CookiePairs;
+}
+
+/** Busca las claves de `KEY` con valor en un texto. */
+class FieldScanner {
   // Final de la última ruta sin valor detrás. En `token.token.token` todas las
   // claves acaban en la misma: se recorre una vez y no una por clave.
-  let deadEnd = 0;
-  KEY.lastIndex = 0;
-  // `exec` y no `replace`: la mayoría de las claves no llevan valor detrás.
-  for (let key = KEY.exec(text); key !== null; key = KEY.exec(text)) {
-    const keyEnd = KEY.lastIndex;
-    if (keyEnd < deadEnd) continue;
-    const pathEnd = matchEnd(KEY_PATH, text, keyEnd);
-    const separator = pathEnd > keyEnd ? PATH_SEPARATOR : KEY_SEPARATOR;
-    const start = matchEnd(separator, text, pathEnd);
-    if (start === pathEnd) {
-      deadEnd = pathEnd;
+  private deadEnd = 0;
+
+  constructor(private readonly text: string) {}
+
+  /** La primera clave con separador a partir de `from`. */
+  next(from: number): Field | undefined {
+    const { text } = this;
+    KEY.lastIndex = from;
+    // `exec` y no `replace`: la mayoría de las claves no llevan valor detrás.
+    for (let key = KEY.exec(text); key !== null; key = KEY.exec(text)) {
+      const keyEnd = KEY.lastIndex;
+      if (keyEnd < this.deadEnd) continue;
+      const pathEnd = matchEnd(KEY_PATH, text, keyEnd);
+      const pattern = pathEnd > keyEnd ? PATH_SEPARATOR : KEY_SEPARATOR;
+      const start = matchEnd(pattern, text, pathEnd);
+      if (start === pathEnd) {
+        this.deadEnd = pathEnd;
+        continue;
+      }
+      const isAuth = key[1] !== undefined;
+      if (isAuth && matchEnd(AUTH_DONE, text, start) > start) continue;
+      const separator = text.slice(pathEnd, start);
+      const cookie =
+        key[2] === undefined
+          ? undefined
+          : separator.includes(':')
+            ? COOKIE_HEADER
+            : COOKIE_PARAM;
+      return {
+        at: key.index,
+        start,
+        assigned: !COLON.test(separator),
+        special: isAuth ? AUTH_VALUE : cookie?.value,
+        cookie,
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * La primera clave de un valor sin comillas `[start, end)` cuyo propio valor pasa
+   * de `end`: en `cookie: a=1; authorization=ApiKey x`, el valor de la cookie acaba
+   * en `ApiKey`. Ningún valor se recorre dos veces.
+   */
+  crossing(start: number, end: number): Field | undefined {
+    let field = this.next(start);
+    while (field !== undefined && field.at < end) {
+      // Un valor sin comillas que empieza dentro acaba dentro, salvo el de
+      // `Authorization`: no se recorre y se miran las claves que lleva.
+      const inside = field.start < end && field.special !== AUTH_VALUE;
+      const special = inside ? NOTHING : field.special;
+      const [, fieldEnd] = valueRange(this.text, field.start, special);
+      if (fieldEnd > Math.max(end, field.start)) return field;
+      field = this.next(fieldEnd);
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Dónde cortar un valor que empieza en `start` y sigue con la clave de `at`. Tras
+ * `;` o `,` se conservan la separación y el nombre entero (`; x-api-key`). Si no, lo
+ * pegado a la clave puede ser parte del secreto (`authorization: Xtoken: y`).
+ */
+function cutBefore(text: string, start: number, at: number): number {
+  let word = at;
+  while (word > start && /[\w-]/.test(text[word - 1])) word -= 1;
+  let stop = word;
+  while (stop > start && /[;,\s]/.test(text[stop - 1])) stop -= 1;
+  return /[;,]/.test(text.slice(stop, word)) ? stop : at;
+}
+
+/**
+ * `password=x`, `"token":"x"`, `\"secret\":\"x y\"`, `svix-id: msg_x`. El valor de
+ * `Cookie` o `Authorization` se corta antes de una clave cuyo valor sigue más allá: si
+ * absorbiera su nombre, ese valor quedaría a la vista.
+ */
+function redactKeyValues(text: string): string {
+  const redaction = new Redaction(text);
+  const scanner = new FieldScanner(text);
+  // Cookie que se cortó: sus pares siguen tras una clave con `=`.
+  let open: CookiePairs | undefined;
+  let field = scanner.next(0);
+  while (field !== undefined) {
+    const { start, special, cookie } = field;
+    const [bare, end] = valueRange(text, start, special);
+    const inner = bare < end ? scanner.crossing(bare, end) : undefined;
+    if (inner) {
+      const stop = cutBefore(text, bare, inner.at);
+      if (stop > start) redaction.add(start, stop);
+      open = cookie ?? open;
+      field = inner;
       continue;
     }
-    let special: RegExp | undefined;
-    if (key[1] !== undefined) {
-      if (matchEnd(AUTH_DONE, text, start) > start) continue;
-      special = AUTH_VALUE;
-    } else if (key[2] !== undefined) {
-      const isHeader = text.slice(pathEnd, start).includes(':');
-      special = isHeader ? COOKIE_HEADER : COOKIE_PARAM;
-    }
-    const end = valueEnd(text, start, special);
-    if (end === start) continue;
+    if (end > start) redaction.add(start, end);
+    if (cookie || !field.assigned) open = undefined;
+    const pair = open ? matchEnd(open.separator, text, end) : end;
+    field =
+      open && pair > end
+        ? {
+            at: pair,
+            start: pair,
+            assigned: true,
+            special: open.value,
+            cookie: open,
+          }
+        : scanner.next(end);
+  }
+  return redaction.toString();
+}
+
+/** `"userPin":"x"`, `\"otp\":1`: la lista de claves de los objetos. */
+function redactQuotedKeys(text: string): string {
+  const redaction = new Redaction(text);
+  QUOTED_KEY.lastIndex = 0;
+  for (let key = QUOTED_KEY.exec(text); key; key = QUOTED_KEY.exec(text)) {
+    if (!isSensitiveKey(key[1])) continue;
+    const start = QUOTED_KEY.lastIndex;
+    const [, end] = valueRange(text, start);
     redaction.add(start, end);
-    KEY.lastIndex = end;
+    QUOTED_KEY.lastIndex = end;
   }
   return redaction.toString();
 }
@@ -361,7 +495,7 @@ function redactHeaderPairs(text: string): string {
   HEADER_PAIR.lastIndex = 0;
   while (HEADER_PAIR.test(text)) {
     const start = HEADER_PAIR.lastIndex;
-    const end = valueEnd(text, start);
+    const [, end] = valueRange(text, start);
     redaction.add(start, end);
     HEADER_PAIR.lastIndex = end;
   }
@@ -392,12 +526,14 @@ export function redactText(text: string): string {
   const out = redactJwts(
     redactUserinfo(
       redactHeaderPairs(
-        redactKeyValues(
-          text
-            .slice(0, MAX_SCANNED_LENGTH)
-            .replace(BEARER, `$1${REDACTED}`)
-            .replace(BASIC, redactBasic)
-            .replace(SVIX_SIGNATURE, REDACTED),
+        redactQuotedKeys(
+          redactKeyValues(
+            text
+              .slice(0, MAX_SCANNED_LENGTH)
+              .replace(BEARER, `$1${REDACTED}`)
+              .replace(BASIC, redactBasic)
+              .replace(SVIX_SIGNATURE, REDACTED),
+          ),
         ),
       ).replace(SIGNATURE, `$1${REDACTED}`),
     ),

@@ -532,6 +532,164 @@ describe('redactText', () => {
       'token.token: abc9',
       `token.token: ${REDACTED}`,
     ],
+    // FIX3 r2, H-1: la cookie no absorbe la clave que la sigue.
+    ...[
+      ['cookie: a=1; authorization: ApiKey 9', 'cookie: R; authorization: R'],
+      ['cookie=a=1; authorization=ApiKey 9', 'cookie=R; authorization=R'],
+      ['cookie: none; password: 9', 'cookie: R; password: R'],
+      [
+        'falta cookie: Authorization: ApiKey 9',
+        'falta cookie: Authorization: R',
+      ],
+      ['cookies: token: 9', 'cookies: token: R'],
+      ['cookie: a=1;authorization:ApiKey 9', 'cookie: R;authorization:R'],
+      ['cookie: a=1, authorization: ApiKey 9', 'cookie: R, authorization: R'],
+      ['cookie: a=1, authorization=ApiKey 9', 'cookie: R, authorization=R'],
+      ['cookie: a=1\nauthorization: ApiKey 9', 'cookie: R\nauthorization: R'],
+      ['cookie: a=password: 9 x', 'cookie: Rpassword: R x'],
+      ['cookie: a=1; secret: "9 9"; n', 'cookie: R; secret: "R"; n'],
+      ['cookie: a=1; secret={"v":"9"} x', 'cookie: R; secret=R x'],
+      [
+        'cookie: a=1; x-api-key: 9; host: h',
+        'cookie: R; x-api-key: R; host: h',
+      ],
+      ['cookie: a=1; X-Amz-Signature: 9', 'cookie: R; X-Amz-Signature: R'],
+      [
+        'cookie: a=1; host: h; authorization: ApiKey 9; x-api-key: 9',
+        'cookie: R; host: h; authorization: R; x-api-key: R',
+      ],
+      [
+        'set-cookie: a=1; Path=/; authorization: Digest b="9", c=9; password: 9',
+        'set-cookie: R; authorization: R; password: R',
+      ],
+      // Los pares que siguen a una clave con = aún son de la cookie.
+      [
+        'cookie: a=1; authorization=ApiKey 9; b=9 x',
+        'cookie: R; authorization=R; R x',
+      ],
+      [
+        'cookie: a=1; authorization=ApiKey 9, b=9 x',
+        'cookie: R; authorization=R, R x',
+      ],
+      [
+        'cookie: a=1; authorization=ApiKey 9; b=9; password: 9',
+        'cookie: R; authorization=R; R; password: R',
+      ],
+      [
+        'cookie: a=1; authorization=ApiKey 9, falta b',
+        'cookie: R; authorization=R, falta b',
+      ],
+      ['cookie: a=1; password: 9; visto', 'cookie: R; password: R; visto'],
+      [
+        'cookie: a=1; authorization=ApiKey 9; host: h',
+        'cookie: R; authorization=R; host: h',
+      ],
+      [
+        'cookie: a=1;authorization:ApiKey 9; visto',
+        'cookie: R;authorization:R; visto',
+      ],
+      ['cookie: a=1;secret%3A{"v":"9"}; visto', 'cookie: R;secret%3AR; visto'],
+      // Una clave que acaba dentro de la cookie no la corta.
+      ['cookie: a=1; csrf_token=9; b=9 x', 'cookie: R x'],
+      ['cookie: cookie: 9 x', 'cookie: cookie: R x'],
+      ['cookie:a;cookie:b;authorization=ApiKey 9', 'cookie:R;authorization=R'],
+      ['cookie=cookie=x-api-key: 9', 'cookie=Rapi-key: R'],
+      ['cookie: a; cookie={"v":"9"} x', 'cookie: R; cookie=R x'],
+      // Lo pegado a la clave puede ser parte del secreto.
+      ['authorization: 9token: 9', 'authorization: R'],
+      ['authorization=9token: ;', 'authorization=R ;'],
+      ['cookie: {a: 1}token: 9', 'cookie: Rtoken: R'],
+      ['token={a: 1}; secret=b', 'token=R; secret=R'],
+      ['token=secret: 9', 'token=secret: R'],
+      ['authorization: ApiKey 9token: 9', 'authorization: Rtoken: R'],
+      ['authorization=token: token: 9', 'authorization=Rtoken: R'],
+      ['authorization: 9%20a=falta 9 x', 'authorization: R x'],
+      ['authorization: Digest a=1, b=c;nonce="9 9" x', 'authorization: R x'],
+      // Tampoco la absorbe Authorization.
+      [
+        'authorization: Token a=1; x-authorization=ApiKey 9',
+        'authorization: R; x-authorization=R',
+      ],
+      [
+        'authorization: Token a=1; secret={"v":"9"} x',
+        'authorization: R; secret=R x',
+      ],
+    ].map(([input, expected]) => [
+      input,
+      input,
+      expected.replace(/(?:\b|(?<=%3A))R(?![a-z]*:\w)/g, REDACTED),
+    ]),
+    // FIX3 r2, M-1: la forma de util.inspect.
+    ...[
+      ["{ pin: '12 34', n: 1 }", "{ pin: 'R', n: 1 }"],
+      ['{ n: 1, nip: 1234 }', '{ n: 1, nip: R }'],
+      ['Foo {\n  nip: "12 34",\n  n: 1 }', 'Foo {\n  nip: "R",\n  n: 1 }'],
+      ['{\\n  pin: -12, n: 1 }', '{\\n  pin: R, n: 1 }'],
+      ['{ PIN: `1 2`, n: 1 }', '{ PIN: `R`, n: 1 }'],
+      ["{pin:\\'1 2\\'}", "{pin:\\'R\\'}"],
+    ].map(([input, expected]) => [
+      input,
+      input,
+      expected.replace(/\bR\b/g, REDACTED),
+    ]),
+    // FIX3 r2, L-2: entre comillas, la misma lista que en un objeto.
+    ...[
+      ...[
+        'userPin',
+        'pin_code',
+        'otp',
+        'smsOtp',
+        'curp',
+        'RFC',
+        'nss',
+        'clabe',
+      ],
+      ...[
+        'signature',
+        'X-Amz-Signature',
+        'sessionId',
+        'redis url',
+        'biometría',
+      ],
+      ...['clave', 'huella', 'DATABASE_URL', 'pass'],
+    ].map((key) => [
+      `"${key}"`,
+      `{"${key}":"1 2","n":1}`,
+      `{"${key}":"${REDACTED}","n":1}`,
+    ]),
+    ['"otp" numérico', '{"otp" : 1234,"n":1}', `{"otp" : ${REDACTED},"n":1}`],
+    ['\\"curp\\"', '{\\"curp\\":\\"1 2\\"}', `{\\"curp\\":\\"${REDACTED}\\"}`],
+    [
+      "'otp' =>",
+      "Map(1) { 'otp' => { a: 1 } }",
+      `Map(1) { 'otp' => ${REDACTED} }`,
+    ],
+    [
+      'varias claves codificadas',
+      '%22n%22%3A%221%22%2C%22otp%22%3A%2212%22 x',
+      `%22n%22%3A%221%22%2C%22otp%22%3A${REDACTED} x`,
+    ],
+    [
+      'X-Amz-Signature: x',
+      'X-Amz-Signature: abc9 x',
+      `X-Amz-Signature: ${REDACTED} x`,
+    ],
+    [
+      'X-Amz-Signature%3A',
+      'X-Amz-Signature%3A%20abc9 x',
+      `X-Amz-Signature%3A%20${REDACTED} x`,
+    ],
+    // FIX3 r2, L-3
+    [
+      'signature con comillas',
+      'signature="abc9" x',
+      `signature="${REDACTED}" x`,
+    ],
+    [
+      'x-session y svix en un arreglo',
+      '["X-Session","9","svix-id","9"]',
+      `["X-Session","${REDACTED}","svix-id","${REDACTED}"]`,
+    ],
   ])('redacta solo el fragmento: %s', (_name, input, expected) => {
     expect(redactText(input)).toBe(expected);
     expect(redactText(expected)).toBe(expected);
@@ -593,6 +751,19 @@ describe('redactText', () => {
     'invalid signature: se esperaba otra',
     'usa el grant authorization_code',
     "error: Foo { a: 'x' }",
+    // FIX3 r2
+    '{"options":"x","pinned":"y","recordsNumber":1,"footprint":"z","path":"/a"}',
+    "{ spinner: 1, pinned: '2', snippet: 'x', turnip: 3 }",
+    'spinner: 1',
+    'elige { pin: cualquiera }',
+    '{ a: 1 } pin: 1234',
+    'falta el "otp": revisa el formulario',
+    'campos "otp","curp" y "rfc"',
+    '{"otpEnabled":true,"otp":null}',
+    "options: { path: '/a', method: 'GET' }",
+    'Signature: no válida',
+    'falta password:\nrevisa el formulario',
+    'campos %22otp%22%2C%22n%22%3A1',
   ])('no toca %p', (text) => {
     expect(redactText(text)).toBe(text);
   });
@@ -757,6 +928,36 @@ describe('redactText', () => {
     ['cookie y una palabra larga', `cookie: a=b,${fill('a')}`],
     ["'cookie' y saltos escritos", `'cookie'${fill('\\n')}`],
     ['cookie y ;', `cookie: a${fill(';')}`],
+    ['cookie: y claves', `cookie: ${fill('token=a;')}`],
+    ['cookie: y cookies', `cookie:${fill('a;cookie:')}`],
+    ['cookie: y cookies con final', `cookie:${fill('a;cookie:')} x`],
+    ['cookie: y authorization', `cookie: ${fill('authorization=a%20b=c;')}`],
+    [
+      'cookie: y authorization con espacio',
+      `cookie: ${fill('authorization=a b;')}`,
+    ],
+    ['cookie: y pares tras cada clave', fill('cookie: a=1; token= "b"; c=d; ')],
+    ['cookie: y rutas', `cookie: ${fill('token.a;')}`],
+    ['cookie: y objetos cerrados', `cookie: ${fill('token={}')}`],
+    ['token= y token=, con final', `${fill('token=')}a token: x`],
+    ['cookie: y cookies con objetos', `cookie:${fill('cookie:{')}`],
+    ['cookie: y una ruta larga', `cookie: ${fill('.token')}`],
+    ['cookie: ;;; y una clave', `cookie: a${fill(';')}password: x`],
+    ['cookie: guiones y una clave', `cookie: ${fill('-')}password: x`],
+    ['cookie: y nombres con :', `cookie: a${fill(';b:c')}`],
+    ['authorization y claves', `authorization: a ${fill('token=c,')}`],
+    ['{ pin repetido', fill('{ pin')],
+    ['{ espacios y pin', `{${fill(' ')}pin: 1`],
+    ['{ y saltos escritos', `{${fill('\\n')}pin: 1`],
+    ['solo espacios y pin', fill('      pin')],
+    ['pin: 1 repetido', fill(',pin:1')],
+    ['"otp": repetido', fill('"otp":')],
+    ['"a": repetido', fill('"a":1')],
+    ['"a"a repetido', fill(`"${'a'.repeat(99)}`)],
+    ['"a" y espacios', fill(`"a"${' '.repeat(5000)}`)],
+    ['%22a repetido', fill('%22a')],
+    ['%22 repetido', fill('%22')],
+    ['"otp":{ repetido', fill('"otp":{')],
     ['signature= repetido', fill('signature=')],
     ['signature y barras', `signature=${fill('\\')}`],
     ["'x- repetido", fill("'x-")],
