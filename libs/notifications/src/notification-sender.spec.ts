@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import { JsonLogger, RequestContext } from '@app/common';
 import { EmailJobQueue, parseEmailRequest } from './email-queue';
+import type { StoredEmailJob } from './email-queue';
 import type { EmailJobPayload, EmailJobRequest } from './email-job';
 import {
   MessageRepository,
@@ -67,6 +68,8 @@ class InMemoryMessages extends MessageRepository {
 /** Cola en memoria, con la validación real. */
 class FakeQueue extends EmailJobQueue {
   readonly jobs = new Map<string, EmailJobPayload>();
+  /** Los que fallaron del todo: solo esos se pueden reintentar o descartar. */
+  readonly failed = new Set<string>();
 
   readonly enqueue = jest.fn((request: EmailJobRequest) => {
     this.jobs.set(
@@ -77,9 +80,29 @@ class FakeQueue extends EmailJobQueue {
   });
 
   readonly find = jest.fn(
-    (tenantId: string, key: string): Promise<EmailJobPayload | null> =>
-      Promise.resolve(this.jobs.get(`${tenantId}/${key}`) ?? null),
+    (tenantId: string, key: string): Promise<StoredEmailJob | null> => {
+      const id = `${tenantId}/${key}`;
+      const payload = this.jobs.get(id);
+      return Promise.resolve(
+        payload ? { failed: this.failed.has(id), payload } : null,
+      );
+    },
   );
+
+  readonly discard = jest.fn((tenantId: string, key: string) => {
+    const id = `${tenantId}/${key}`;
+    if (this.failed.delete(id)) this.jobs.delete(id);
+    return Promise.resolve();
+  });
+
+  /** Redis guarda el job, pero la respuesta se pierde. */
+  loseNextResponse(): void {
+    const store = this.enqueue.getMockImplementation()!;
+    this.enqueue.mockImplementationOnce(async (request) => {
+      await store(request);
+      throw new Error('Connection is closed.');
+    });
+  }
 }
 
 const welcome: NotificationRequest = {
@@ -159,6 +182,7 @@ describe('NotificationSender', () => {
       expect(message).toEqual({
         id: expect.stringMatching(UUID_V4) as string,
         idempotencyKey: message.id,
+        retryOf: null,
         tenantId: 'tenant-a',
         companyId: 'empresa-1',
         userId: 'usuario-a',
@@ -288,6 +312,15 @@ describe('NotificationSender', () => {
       expect(lines).toHaveLength(1);
     });
 
+    it('si solo se pierde la respuesta de la cola, el mensaje sigue queued', async () => {
+      queue.loseNextResponse();
+      const message = await send(otp);
+      expect(messages.rows).toEqual([message]);
+      expect(message.status).toBe('queued');
+      expect(lines).toHaveLength(1);
+      expect(lines.join()).not.toContain(OTP);
+    });
+
     it('si tampoco se puede marcar como failed, lo registra y responde 503', async () => {
       queue.enqueue.mockRejectedValue(new Error('caída'));
       messages.transition.mockRejectedValue(new Error('caído'));
@@ -317,6 +350,7 @@ describe('NotificationSender', () => {
         idempotencyKey,
         toFailed({ attempts: 5, retryable, failureReason: 'network' }),
       );
+      queue.failed.add(`tenant-a/${idempotencyKey}`);
       queue.enqueue.mockClear();
       messages.transition.mockClear();
       return message!;
@@ -334,6 +368,7 @@ describe('NotificationSender', () => {
         failureReason: null,
         attempts: 0,
         idempotencyKey: expect.stringMatching(UUID_V4) as string,
+        retryOf: message.idempotencyKey,
       });
       expect(retried.idempotencyKey).not.toBe(message.idempotencyKey);
       expect(messages.rows).toEqual([retried]);
@@ -424,16 +459,140 @@ describe('NotificationSender', () => {
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
     });
 
-    it('si falla la cola vuelve a su estado, y se puede reintentar', async () => {
+    it('409 si el job no falló: aún puede enviarse, o ya se envió', async () => {
       const message = await failedMessage();
-      queue.enqueue.mockRejectedValueOnce(new Error('caída'));
-      await expect(sender.retry(message)).rejects.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-      });
+      queue.failed.clear();
+      await expect(sender.retry(message)).rejects.toMatchObject(conflict);
       expect(messages.rows).toEqual([message]);
+      expect(queue.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('descarta el envío anterior y su entrada de la DLQ, después de encolar', async () => {
+      const message = await failedMessage();
+      await sender.retry(message);
+      expect(queue.discard.mock.calls).toEqual([
+        ['tenant-a', message.idempotencyKey],
+      ]);
+      expect(queue.enqueue.mock.invocationCallOrder[0]).toBeLessThan(
+        queue.discard.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('si no se puede descartar, el reintento sale igual y se registra', async () => {
+      const message = await failedMessage();
+      queue.discard.mockRejectedValueOnce(new Error(`HSET ${TO}`));
       await expect(sender.retry(message)).resolves.toMatchObject({
         status: 'queued',
       });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('No se pudo descartar');
+    });
+
+    describe('cola que falla al reintentar', () => {
+      const unavailable = { code: 'SERVICE_UNAVAILABLE' };
+
+      it('sin llegar a la cola: 503, y el siguiente repite la misma clave', async () => {
+        const message = await failedMessage();
+        queue.enqueue.mockRejectedValueOnce(new Error('caída'));
+        await expect(sender.retry(message)).rejects.toMatchObject(unavailable);
+        const [pending] = messages.rows;
+        expect(pending).toMatchObject({
+          status: 'failed',
+          retryable: true,
+          failureReason: 'enqueue_failed',
+          retryOf: message.idempotencyKey,
+        });
+        expect(pending.idempotencyKey).not.toBe(message.idempotencyKey);
+        // Es la única copia de los datos.
+        expect(queue.discard).not.toHaveBeenCalled();
+
+        await expect(sender.retry(pending)).resolves.toEqual({
+          ...pending,
+          status: 'queued',
+          retryable: false,
+          failureReason: null,
+        });
+        expect([...queue.jobs.keys()]).toEqual([
+          `tenant-a/${pending.idempotencyKey}`,
+        ]);
+      });
+
+      it('respuesta perdida, con el job en la cola: 202 y un solo job', async () => {
+        const message = await failedMessage();
+        queue.loseNextResponse();
+        const retried = await sender.retry(message);
+        expect(messages.rows).toEqual([retried]);
+        expect([...queue.jobs.keys()]).toEqual([
+          `tenant-a/${retried.idempotencyKey}`,
+        ]);
+        await expect(sender.retry(messages.rows[0])).rejects.toMatchObject(
+          conflict,
+        );
+      });
+
+      /** Se pierde la respuesta y Redis sigue caído: no se sabe si llegó. */
+      async function unknownResult() {
+        const message = await failedMessage();
+        queue.loseNextResponse();
+        queue.find
+          .mockImplementationOnce(queue.find.getMockImplementation()!)
+          .mockRejectedValueOnce(new Error('caída'));
+        await expect(sender.retry(message)).rejects.toMatchObject(unavailable);
+        queue.enqueue.mockClear();
+        return { message, pending: messages.rows[0] };
+      }
+
+      it('si llegó, otro reintento no lo duplica y su envío consta', async () => {
+        const { message, pending } = await unknownResult();
+        expect(queue.jobs.has(`tenant-a/${pending.idempotencyKey}`)).toBe(true);
+        await expect(sender.retry(pending)).rejects.toMatchObject(conflict);
+        expect(queue.enqueue).not.toHaveBeenCalled();
+        // El que sustituyó ya no se puede repetir desde la DLQ.
+        expect(queue.jobs.has(`tenant-a/${message.idempotencyKey}`)).toBe(
+          false,
+        );
+        await messages.transition(
+          'tenant-a',
+          pending.idempotencyKey,
+          toSent({
+            provider: 'resend',
+            providerMessageId: 'email-1',
+            attempts: 1,
+            sentAt: NOW,
+          }),
+        );
+        expect(messages.rows[0]).toMatchObject({
+          id: message.id,
+          status: 'sent',
+        });
+      });
+
+      it('si llegó y también falló, se reintenta con otra clave', async () => {
+        const { pending } = await unknownResult();
+        queue.failed.add(`tenant-a/${pending.idempotencyKey}`);
+        const retried = await sender.retry(pending);
+        expect(retried.retryOf).toBe(pending.idempotencyKey);
+        expect([...queue.jobs.keys()]).toEqual([
+          `tenant-a/${retried.idempotencyKey}`,
+        ]);
+      });
+    });
+
+    it('sin job, solo un enqueue_failed recurre al envío anterior', async () => {
+      const first = await failedMessage();
+      const { idempotencyKey } = await sender.retry(first);
+      queue.jobs.set(
+        `tenant-a/${first.idempotencyKey}`,
+        queue.jobs.get(`tenant-a/${idempotencyKey}`)!,
+      );
+      queue.failed.add(`tenant-a/${first.idempotencyKey}`);
+      queue.jobs.delete(`tenant-a/${idempotencyKey}`);
+      const message = await messages.transition(
+        'tenant-a',
+        idempotencyKey,
+        toFailed({ attempts: 5, retryable: true, failureReason: 'network' }),
+      );
+      await expect(sender.retry(message!)).rejects.toMatchObject(conflict);
     });
 
     it('503 si no se puede leer la cola, sin tocar el mensaje', async () => {

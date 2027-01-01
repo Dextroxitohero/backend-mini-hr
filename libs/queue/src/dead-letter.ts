@@ -143,9 +143,18 @@ export interface DeadLetterQueueOptions {
    * nada que quitar.
    */
   readonly sanitizeData?: (data: unknown) => unknown;
+  /**
+   * Cuánto se conserva un fallo, en ms desde que falló. Vencido el plazo,
+   * `purgeExpired` quita su entrada y la conciliación quita el job original en
+   * vez de volver a copiarlo. Sin ella, las entradas no caducan.
+   */
+  readonly retentionMs?: number;
 }
 
-type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
+export type DlqQueue = Pick<
+  Queue,
+  'add' | 'clean' | 'getJob' | 'getWaiting' | 'name'
+>;
 /** Cola original para `replay`/`discard`: reencolar y retirar el original. */
 export type DeadLetterSourceQueue = Pick<Queue, 'add' | 'getJob' | 'name'>;
 /** Cola original vista por la conciliación: solo se leen sus `failed`. */
@@ -168,7 +177,7 @@ export interface ReconcileReport {
   readonly scanned: number;
   readonly moved: number;
   readonly duplicate: number;
-  /** Jobs sin id o de otra cola. */
+  /** Jobs sin id, de otra cola o con la retención de la DLQ vencida. */
   readonly skipped: number;
   /**
    * Jobs que no se pudieron escribir en la DLQ o limpiar. Se repiten en el siguiente
@@ -277,7 +286,16 @@ export class DeadLetterQueue {
   constructor(
     private readonly dlq: DlqQueue,
     private readonly options: DeadLetterQueueOptions = {},
-  ) {}
+  ) {
+    const { retentionMs } = options;
+    // Con 0 o un valor no válido se purgaría todo, o nada.
+    if (
+      retentionMs !== undefined &&
+      !(Number.isSafeInteger(retentionMs) && retentionMs > 0)
+    ) {
+      throw new Error('retentionMs debe ser un entero positivo');
+    }
+  }
 
   get name(): string {
     return this.dlq.name;
@@ -313,13 +331,15 @@ export class DeadLetterQueue {
     const operation = (async (): Promise<DeadLetterOutcome> => {
       if (await this.dlq.getJob(dlId)) return 'duplicate';
       const built = buildDeadLetter(job, error, options.now, options.context);
-      const { sanitizeData } = this.options;
+      const { sanitizeData, retentionMs } = this.options;
       const payload = sanitizeData
         ? { ...built, data: sanitizeData(built.data) }
         : built;
       await this.dlq.add(payload.name, payload, {
         ...DEAD_LETTER_JOB_OPTIONS,
         jobId: dlId,
+        // `purgeExpired` cuenta desde el fallo, no desde esta copia.
+        ...(retentionMs !== undefined && { timestamp: finishedOnOf(job) }),
       });
       return 'moved';
     })();
@@ -432,6 +452,28 @@ export class DeadLetterQueue {
     return { report, cursor: null };
   }
 
+  /**
+   * Quita las entradas cuyo fallo es anterior a `retentionMs` y devuelve
+   * cuántas. No hace nada sin esa opción. Lo llama cada barrido de
+   * `QueueDeadLetterReconciler`.
+   */
+  async purgeExpired(): Promise<number> {
+    const { retentionMs } = this.options;
+    if (retentionMs === undefined) return 0;
+    // 0: sin límite; BullMQ lo hace por lotes. Las entradas nunca salen de `wait`.
+    return (await this.dlq.clean(retentionMs, 0, 'wait')).length;
+  }
+
+  private isExpired(job: Job): boolean {
+    const { retentionMs } = this.options;
+    const failedAt = finishedOnOf(job);
+    return (
+      retentionMs !== undefined &&
+      failedAt !== undefined &&
+      failedAt <= Date.now() - retentionMs
+    );
+  }
+
   private assertSource(source: FailedJobSource): void {
     if (this.dlq.name !== `${source.name}${DEAD_LETTER_SUFFIX}`) {
       throw new Error('La DLQ no corresponde a la cola conciliada');
@@ -447,6 +489,16 @@ export class DeadLetterQueue {
     report.scanned += 1;
     if (!job || job.queueName !== source.name) {
       report.skipped += 1;
+      return;
+    }
+    if (this.isExpired(job)) {
+      // Copiarlo otra vez a la DLQ alargaría el plazo.
+      try {
+        await removeIfFailed(job);
+        report.skipped += 1;
+      } catch {
+        report.errors += 1;
+      }
       return;
     }
     try {
@@ -543,7 +595,9 @@ export class DeadLetterQueue {
   }
 }
 
-function finishedOnOf(job: Job | undefined): number | undefined {
+function finishedOnOf(
+  job: Partial<Pick<Job, 'finishedOn'>> | undefined,
+): number | undefined {
   return typeof job?.finishedOn === 'number' ? job.finishedOn : undefined;
 }
 
@@ -580,8 +634,9 @@ async function removeFailedOriginal(
   source: DeadLetterSourceQueue,
   originalJobId: string,
 ): Promise<void> {
-  const original = (await source.getJob(originalJobId)) as Job | undefined;
-  if (original && (await original.isFailed())) {
-    await original.remove();
-  }
+  await removeIfFailed((await source.getJob(originalJobId)) as Job | undefined);
+}
+
+async function removeIfFailed(job: Job | undefined): Promise<void> {
+  if (job && (await job.isFailed())) await job.remove();
 }

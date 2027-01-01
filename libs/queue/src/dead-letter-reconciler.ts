@@ -1,15 +1,13 @@
 import { Logger } from '@nestjs/common';
-import type { Queue } from 'bullmq';
 import { DeadLetterQueue } from './dead-letter';
 import type {
+  DlqQueue,
   FailedJobSource,
   ReconcileCursor,
   ReconcileOptions,
   ReconcileReport,
 } from './dead-letter';
 import { sanitizeError } from './sanitize';
-
-type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
 
 /**
  * Puerto de conciliación de la DLQ (BE-01-FIX-03). Lo invocan el
@@ -39,7 +37,8 @@ function sumReports(a: ReconcileReport, b: ReconcileReport): ReconcileReport {
 /**
  * Concilia `failed` de una cola con su DLQ. Con `cursors`, cada barrido
  * examina los `maxJobs` más recientes y además un tramo de los antiguos
- * (`DeadLetterQueue.reconcileOlder`); sin él, solo los recientes. Una sola
+ * (`DeadLetterQueue.reconcileOlder`); sin él, solo los recientes. Después purga
+ * las entradas vencidas (`DeadLetterQueue.purgeExpired`). Una sola
  * ejecución a la vez por instancia: las llamadas solapadas comparten el
  * barrido en curso. Registra un resumen (sin datos del job) y propaga los
  * errores de lectura de la cola tras registrarlos saneados.
@@ -92,6 +91,14 @@ export class QueueDeadLetterReconciler implements DeadLetterReconciler {
     };
     try {
       const report = await this.sweep(options);
+      const purged = await this.deadLetter.purgeExpired();
+      if (purged > 0) {
+        this.logger.log({
+          msg: 'Entradas vencidas quitadas de la DLQ',
+          ...fields,
+          purged,
+        });
+      }
       if (report.moved > 0 || report.errors > 0) {
         this.logger.warn({
           msg: 'Conciliación de la DLQ',

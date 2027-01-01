@@ -1,4 +1,5 @@
-import { OnWorkerEvent, Processor } from '@nestjs/bullmq';
+import { InjectQueue, OnWorkerEvent, Processor } from '@nestjs/bullmq';
+import { Inject } from '@nestjs/common';
 import { UnrecoverableError } from 'bullmq';
 import type { Job, Queue } from 'bullmq';
 import {
@@ -7,6 +8,7 @@ import {
   EmailSender,
   EmailTemplateRenderer,
   MessageStatusWriter,
+  discardEmailJob,
   emailMessageKey,
   isEmailJobExpired,
   parseEmailJob,
@@ -20,6 +22,7 @@ import type {
   EmailSendErrorCode,
   EmailSendResult,
   MessageTransition,
+  NotificationMessageRecord,
   RenderedEmail,
 } from '@app/notifications';
 import {
@@ -32,6 +35,9 @@ import {
 import type { FailedEventOutcome, JobContext } from '@app/queue';
 import { removeSecrets } from './remove-secrets';
 import { withRetries } from './with-retries';
+
+/** Token con lo que se conserva un correo fallido en la DLQ, en ms. */
+export const EMAIL_DLQ_RETENTION_MS = Symbol('EMAIL_DLQ_RETENTION_MS');
 
 /** Fallo que BullMQ no reintenta. `message` empieza por `code`. */
 export class PermanentEmailError extends UnrecoverableError {
@@ -61,8 +67,15 @@ export class EmailProcessor extends DeadLetterProcessor<
     private readonly sender: EmailSender,
     private readonly renderer: EmailTemplateRenderer,
     private readonly messages: MessageStatusWriter,
+    @Inject(EMAIL_DLQ_RETENTION_MS) retentionMs: number,
+    @InjectQueue(EMAIL_QUEUE) private readonly queue: Queue,
   ) {
-    super(new DeadLetterQueue(dlq, { sanitizeData: withoutEmailSecrets }));
+    super(
+      new DeadLetterQueue(dlq, {
+        sanitizeData: withoutEmailSecrets,
+        retentionMs,
+      }),
+    );
   }
 
   protected async handle(
@@ -136,7 +149,7 @@ export class EmailProcessor extends DeadLetterProcessor<
         ...sanitizeError(error),
       });
     }
-    await this.record(
+    const message = await this.record(
       job,
       toSent({
         provider: this.sender.provider,
@@ -145,6 +158,31 @@ export class EmailProcessor extends DeadLetterProcessor<
         sentAt: new Date(job.finishedOn ?? Date.now()),
       }),
     );
+    if (message?.retryOf) await this.discardReplaced(job, message);
+  }
+
+  /**
+   * Suele estar hecho: lo descarta quien reintenta, salvo que no supiera si el
+   * job llegó a la cola. Un `replay` del envío sustituido repetiría el correo.
+   */
+  private async discardReplaced(
+    job: Job,
+    { tenantId, retryOf }: NotificationMessageRecord,
+  ): Promise<void> {
+    try {
+      await discardEmailJob(
+        emailMessageKey(tenantId, retryOf!),
+        this.queue,
+        this.deadLetter,
+      );
+    } catch (error) {
+      this.logger.error({
+        msg: 'No se pudo descartar el envío anterior',
+        queue: job.queueName,
+        jobId: job.id,
+        ...sanitizeError(error),
+      });
+    }
   }
 
   protected override async afterFailed(
@@ -173,21 +211,24 @@ export class EmailProcessor extends DeadLetterProcessor<
     }
   }
 
-  /** Escribe el estado del mensaje de este job. Nunca rechaza. */
+  /**
+   * Escribe el estado del mensaje de este job y lo devuelve, o `null` si no
+   * cambió ninguno. Nunca rechaza.
+   */
   private async record(
     job: Job,
     transition:
       MessageTransition | ((payload: EmailJobPayload) => MessageTransition),
-  ): Promise<void> {
+  ): Promise<NotificationMessageRecord | null> {
     try {
       const { context, payload } = restoreJobContext(job.data);
       // Los mensajes son de un tenant: sin él no hay ninguno registrado.
-      if (context.tenantId === null) return;
+      if (context.tenantId === null) return null;
       const { tenantId } = context;
       const email = parseEmailJob(payload);
       const change =
         typeof transition === 'function' ? transition(email) : transition;
-      await withRetries(() =>
+      return await withRetries(() =>
         this.messages.transition(tenantId, email.idempotencyKey, change),
       );
     } catch (error) {
@@ -197,6 +238,7 @@ export class EmailProcessor extends DeadLetterProcessor<
         jobId: job.id,
         ...sanitizeError(error),
       });
+      return null;
     }
   }
 

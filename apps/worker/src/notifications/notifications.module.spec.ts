@@ -26,6 +26,7 @@ jest.mock('bullmq', () => {
     setGlobalConcurrency = jest.fn().mockResolvedValue(undefined);
     upsertJobScheduler = jest.fn().mockResolvedValue(undefined);
     getJobCountByTypes = jest.fn().mockResolvedValue(0);
+    clean = jest.fn().mockResolvedValue([]);
     isRunning = () => true;
     isPaused = () => false;
     toKey = (type: string) => `mini-hr:email:${type}`;
@@ -57,6 +58,7 @@ const EMAIL_FROM = 'Mini HR <no-reply@example.invalid>';
 const QUEUE_CONFIG = {
   EMAIL_QUEUE_ATTEMPTS: 3,
   EMAIL_QUEUE_BACKOFF_MS: 7_000,
+  EMAIL_DLQ_RETENTION_DAYS: 3,
 };
 
 async function resolveSender(config: EmailConfig): Promise<EmailSender> {
@@ -158,6 +160,10 @@ describe('NotificationsModule en el Worker', () => {
     const processor = get<EmailProcessor>(EmailProcessor);
     expect(processor.worker.name).toBe('email');
     expect(processor.deadLetter.name).toBe('email.dlq');
+    await processor.deadLetter.purgeExpired();
+    expect(
+      get<{ clean: jest.Mock }>(getQueueToken('email.dlq')).clean,
+    ).toHaveBeenCalledWith(3 * 86_400_000, 0, 'wait');
     const { calls } = (processor.worker.on as jest.Mock).mock;
     expect(calls.map(([event]) => event as string).sort()).toEqual([
       'completed',

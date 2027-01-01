@@ -23,9 +23,14 @@ export {
   EmailJobQueue,
   EmailQueueProducer,
   MAX_EMAIL_TTL_MS,
+  discardEmailJob,
   emailJobOptions,
 } from './email-queue';
-export type { EmailProducerOptions, EmailRetryPolicy } from './email-queue';
+export type {
+  EmailProducerOptions,
+  EmailRetryPolicy,
+  StoredEmailJob,
+} from './email-queue';
 export { EmailTemplateRenderer } from './email-template-renderer';
 export type {
   EmailTemplateRequest,

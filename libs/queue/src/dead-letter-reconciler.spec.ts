@@ -88,6 +88,28 @@ describe('QueueDeadLetterReconciler (puerto de conciliación)', () => {
     );
   });
 
+  it('purga las entradas vencidas tras conciliar, y lo registra', async () => {
+    const { dlq, source } = fakes();
+    const clean = jest.fn().mockResolvedValue(['dl-8', 'dl-9']);
+    const reconciler = new QueueDeadLetterReconciler(
+      source as never,
+      new DeadLetterQueue({ ...dlq, clean } as never, {
+        retentionMs: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    await reconciler.reconcile();
+    expect(clean).toHaveBeenCalledWith(Number.MAX_SAFE_INTEGER, 0, 'wait');
+    expect(clean.mock.invocationCallOrder[0]).toBeGreaterThan(
+      dlq.add.mock.invocationCallOrder[1],
+    );
+    expect(log).toHaveBeenCalledWith({
+      msg: 'Entradas vencidas quitadas de la DLQ',
+      queue: 'email',
+      deadLetterQueue: 'email.dlq',
+      purged: 2,
+    });
+  });
+
   it('llamadas solapadas comparten el mismo barrido', async () => {
     const { dlq, source } = fakes();
     const reconciler = new QueueDeadLetterReconciler(

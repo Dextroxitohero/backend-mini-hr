@@ -1,5 +1,6 @@
 import { formatInstant } from '@app/common';
 import { JobProducer, isJobEnvelope } from '@app/queue';
+import type { DeadLetterQueue, DeadLetterSourceQueue } from '@app/queue';
 import type { DefaultJobOptions, Job, Queue } from 'bullmq';
 import { emailMessageKey, parseEmailJob } from './email-job';
 import type { EmailJobPayload, EmailJobRequest } from './email-job';
@@ -44,6 +45,8 @@ export const MAX_EMAIL_TTL_MS = 86_400_000;
 export interface EmailProducerOptions {
   /** Plazo de los correos sin `expiresAt`: `EMAIL_QUEUE_TTL_MS`. */
   readonly ttlMs: number;
+  /** DLQ de la cola `email`, para `discard`. */
+  readonly deadLetter: Pick<DeadLetterQueue, 'discard'>;
 }
 
 /**
@@ -76,16 +79,30 @@ export function parseEmailRequest(
   return payload;
 }
 
+/** Job que la cola aún conserva. */
+export interface StoredEmailJob {
+  /** Falló del todo. Si es `false`: está pendiente, en curso o completado. */
+  readonly failed: boolean;
+  /** `null` si sus datos no son válidos. */
+  readonly payload: EmailJobPayload | null;
+}
+
 /** Puerto de la cola de correo; también es el token de Nest. */
 export abstract class EmailJobQueue {
   /** El tenant sale de `RequestContext`. */
   abstract enqueue(request: EmailJobRequest): Promise<unknown>;
 
-  /** Datos de un job que la cola aún conserva, en cualquier estado. */
+  /** Job de una clave, en cualquier estado; `null` si no existe. */
   abstract find(
     tenantId: string,
     idempotencyKey: string,
-  ): Promise<EmailJobPayload | null>;
+  ): Promise<StoredEmailJob | null>;
+
+  /**
+   * Quita un job fallido y su entrada de la DLQ, para que un `replay` no repita
+   * el correo. No toca un job que no falló.
+   */
+  abstract discard(tenantId: string, idempotencyKey: string): Promise<void>;
 }
 
 /** Encola correos. `queue` es la cola `email` registrada con `emailJobOptions`. */
@@ -115,17 +132,42 @@ export class EmailQueueProducer extends EmailJobQueue {
   async find(
     tenantId: string,
     idempotencyKey: string,
-  ): Promise<EmailJobPayload | null> {
+  ): Promise<StoredEmailJob | null> {
     const id = emailMessageKey(tenantId, idempotencyKey);
     const job = (await this.queue.getJob(id)) as Job<unknown> | undefined;
     if (!job) return null;
-    try {
-      return parseEmailJob(
-        isJobEnvelope(job.data) ? job.data.payload : job.data,
-      );
-    } catch {
-      // Datos no válidos, que el borrado de secretos descarta por completo.
-      return null;
-    }
+    return { failed: await job.isFailed(), payload: payloadOf(job.data) };
+  }
+
+  async discard(tenantId: string, idempotencyKey: string): Promise<void> {
+    await discardEmailJob(
+      emailMessageKey(tenantId, idempotencyKey),
+      this.queue,
+      this.options.deadLetter,
+    );
+  }
+}
+
+/**
+ * Quita un job fallido y su entrada de la DLQ. `id` es su `emailMessageKey`. No
+ * toca un job que no falló.
+ */
+export async function discardEmailJob(
+  id: string,
+  queue: DeadLetterSourceQueue,
+  deadLetter: Pick<DeadLetterQueue, 'discard'>,
+): Promise<void> {
+  if (await deadLetter.discard(id, queue)) return;
+  // Aún sin entrada: la conciliación la crearía a partir del job.
+  const job = (await queue.getJob(id)) as Job | undefined;
+  if (job && (await job.isFailed())) await job.remove();
+}
+
+function payloadOf(data: unknown): EmailJobPayload | null {
+  try {
+    return parseEmailJob(isJobEnvelope(data) ? data.payload : data);
+  } catch {
+    // Datos no válidos, que el borrado de secretos descarta por completo.
+    return null;
   }
 }

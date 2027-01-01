@@ -4,7 +4,7 @@
 
 Lista, detalle y reintento (contracts/API.md §12.2), en `messages/`. El puerto, el envío y las reglas del reintento están en `@app/notifications` (`libs/notifications/README.md`).
 
-**En runtime, una petición con sesión y permiso responde `503`** hasta que haya persistencia (ADR-009): `UnavailableMessageStore`. La API tampoco se conecta a la cola `email` (`UnavailableEmailJobQueue`). Al añadir la persistencia hay que registrar aquí la cola con `emailJobOptions`, proveer `EmailQueueProducer` como `EmailJobQueue` y añadir `emailQueueConfigSchema` a la configuración de la API.
+**En runtime, una petición con sesión y permiso responde `503`** hasta que haya persistencia (ADR-009): `UnavailableMessageStore`. La API tampoco se conecta a la cola `email` (`UnavailableEmailJobQueue`). Al añadir la persistencia hay que registrar aquí la cola con `emailJobOptions`, proveer `EmailQueueProducer` (con la cola y su DLQ) como `EmailJobQueue` y añadir `emailQueueConfigSchema` a la configuración de la API.
 
 ### Orden de las comprobaciones
 

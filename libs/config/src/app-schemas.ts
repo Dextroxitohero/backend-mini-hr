@@ -159,6 +159,14 @@ export const workerConfigSchema = {
       'Remitente de los correos (usuario@dominio o Nombre <usuario@dominio>). Obligatorio en production y siempre que haya RESEND_API_KEY.',
   }),
   ...emailQueueConfigSchema,
+  // Solo del Worker: es quien escribe y purga la DLQ.
+  EMAIL_DLQ_RETENTION_DAYS: integer({
+    min: 1,
+    max: 30,
+    default: 14,
+    description:
+      'Días que se conserva un correo fallido (con su dirección y sus variables) en la DLQ email.dlq.',
+  }),
 } as const;
 
 export type GatewayConfig = ConfigOf<typeof gatewayConfigSchema>;

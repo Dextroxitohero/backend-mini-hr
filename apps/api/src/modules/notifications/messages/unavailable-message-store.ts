@@ -25,4 +25,5 @@ export class UnavailableMessageStore implements MessageRepository {
 export class UnavailableEmailJobQueue implements EmailJobQueue {
   readonly enqueue = unavailable;
   readonly find = unavailable;
+  readonly discard = unavailable;
 }

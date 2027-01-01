@@ -59,7 +59,8 @@ export class NotificationSender {
   /**
    * Lanza `EmailSendError` si los datos no son válidos, antes de guardar nada.
    * Un fallo al leer las preferencias o al registrar se propaga sin encolar. Si
-   * falla la cola, el mensaje queda `failed` y lanza `SERVICE_UNAVAILABLE`.
+   * falla la cola, el mensaje queda `failed` y lanza `SERVICE_UNAVAILABLE`,
+   * salvo que el job sí esté en ella.
    */
   async send(request: NotificationRequest): Promise<NotificationOutcome> {
     const { tenantId, userId, to, eventType, secrets, expiresAt } = request;
@@ -90,10 +91,11 @@ export class NotificationSender {
       templateVersion: job.templateVersion,
       recipient: maskEmail(to),
       idempotencyKey: id,
+      retryOf: null,
       createdAt: new Date(),
     };
     await this.messages.create(message);
-    // Nunca llegó a la cola, así que no hay job del que reintentar.
+    // Sin job no hay datos con los que reintentar.
     const onFailure = toFailed({
       attempts: 0,
       retryable: false,
@@ -108,33 +110,58 @@ export class NotificationSender {
    * llama ya comprobó que puede acceder a él. `CONFLICT` si no se puede
    * reintentar: por su estado, porque otro reintento se adelantó, porque sus
    * datos o secretos ya no existen o porque el usuario desactivó este tipo.
+   *
+   * La clave se registra antes de encolar y no se deshace: si no consta que el
+   * job llegara a la cola, el mensaje queda `failed` con ella. Si llegó, el
+   * Worker encuentra el mensaje; si no, el siguiente reintento la repite, y
+   * BullMQ no crea dos jobs con la misma.
    */
   async retry(
     message: NotificationMessageRecord,
   ): Promise<NotificationMessageRecord> {
-    const { tenantId, userId, eventType, idempotencyKey } = message;
+    const { tenantId, userId, eventType, idempotencyKey, retryOf } = message;
     if (message.status !== 'failed' || !message.retryable) throw conflict();
-    const job = retryJobOf(
-      await this.available(() => this.queue.find(tenantId, idempotencyKey)),
-    );
+    const find = (key: string) =>
+      this.available(() => this.queue.find(tenantId, key));
+
+    let key: string = randomUUID();
+    let source = idempotencyKey;
+    let stored = await find(source);
+    if (message.failureReason === 'enqueue_failed' && retryOf !== null) {
+      if (stored) {
+        // El reintento anterior sí llegó: el envío que sustituyó ya no sirve.
+        await this.discard(message, retryOf);
+      } else {
+        key = idempotencyKey;
+        source = retryOf;
+        stored = await find(source);
+      }
+    }
+    // Un job que no falló aún puede enviarse, o ya se envió.
+    const job = stored?.failed ? retryJobOf(stored.payload, key) : undefined;
     if (!job || !(await this.isAllowed(tenantId, userId, eventType))) {
       throw conflict();
     }
 
     // Antes de encolar: de dos reintentos a la vez, solo uno pasa de aquí.
-    const requeuedMessage = await this.messages.transition(
+    const requeued = await this.messages.transition(
       tenantId,
       idempotencyKey,
-      toRequeued(job.idempotencyKey),
+      toRequeued({ idempotencyKey: key, retryOf: source }),
     );
-    if (!requeuedMessage) throw conflict();
-    // Con la clave anterior, para que se pueda volver a reintentar.
-    const { status, retryable, failureReason, attempts } = message;
-    await this.enqueue(requeuedMessage, job, {
-      from: ['queued'],
-      changes: { status, retryable, failureReason, attempts, idempotencyKey },
-    });
-    return requeuedMessage;
+    if (!requeued) throw conflict();
+    await this.enqueue(
+      requeued,
+      job,
+      toFailed({
+        attempts: 0,
+        retryable: true,
+        failureReason: 'enqueue_failed',
+      }),
+    );
+    // Después de encolar: hasta entonces es la única copia de los datos.
+    await this.discard(message, source);
+    return requeued;
   }
 
   private async isAllowed(
@@ -148,7 +175,10 @@ export class NotificationSender {
     );
   }
 
-  /** Encola con el tenant del mensaje; si falla, aplica `onFailure`. */
+  /**
+   * Encola con el tenant del mensaje. Si falla y el job no aparece en la cola,
+   * aplica `onFailure`; si aparece, solo se perdió la respuesta de Redis.
+   */
   private async enqueue(
     { id, tenantId }: NotificationMessageRecord,
     job: EmailJobRequest,
@@ -165,12 +195,34 @@ export class NotificationSender {
       });
     } catch (error) {
       this.logFailure('No se pudo encolar un mensaje', id, error);
+      if (await this.isQueued(tenantId, job.idempotencyKey)) return;
       try {
         await this.messages.transition(tenantId, job.idempotencyKey, onFailure);
       } catch (writeError) {
         this.logFailure('Mensaje sin encolar que sigue queued', id, writeError);
       }
       throw new AppException('SERVICE_UNAVAILABLE');
+    }
+  }
+
+  /** `false` también si no se puede saber. */
+  private async isQueued(tenantId: string, key: string): Promise<boolean> {
+    try {
+      return (await this.queue.find(tenantId, key)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Nunca rechaza: el correo ya está encolado con otra clave. */
+  private async discard(
+    { id, tenantId }: NotificationMessageRecord,
+    key: string,
+  ): Promise<void> {
+    try {
+      await this.queue.discard(tenantId, key);
+    } catch (error) {
+      this.logFailure('No se pudo descartar el envío anterior', id, error);
     }
   }
 
@@ -195,18 +247,19 @@ export class NotificationSender {
 const conflict = () => new AppException('CONFLICT');
 
 /**
- * Nuevo job con los datos del fallido, su propia clave y el plazo por defecto.
+ * Nuevo job con los datos del fallido, otra clave y el plazo por defecto.
  * `undefined` si ya no se conservan, si llevaba secretos (se borran al fallar y
  * no se pueden recuperar) o si ya no son válidos.
  */
 function retryJobOf(
   previous: EmailJobPayload | null,
+  idempotencyKey: string,
 ): EmailJobRequest | undefined {
   if (!previous || previous.secrets || previous.secretsRemoved)
     return undefined;
   const { to, template, templateVersion, variables } = previous;
   const job: EmailJobRequest = {
-    idempotencyKey: randomUUID(),
+    idempotencyKey,
     to,
     template,
     templateVersion,

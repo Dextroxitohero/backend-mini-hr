@@ -66,6 +66,7 @@ describe('esquemas por app', () => {
       EMAIL_QUEUE_ATTEMPTS: 5,
       EMAIL_QUEUE_BACKOFF_MS: 5_000,
       EMAIL_QUEUE_TTL_MS: 900_000,
+      EMAIL_DLQ_RETENTION_DAYS: 14,
     });
   });
 
@@ -153,6 +154,7 @@ describe('worker: cola email', () => {
     ['EMAIL_QUEUE_ATTEMPTS', 1, 8],
     ['EMAIL_QUEUE_BACKOFF_MS', 1_000, 60_000],
     ['EMAIL_QUEUE_TTL_MS', 60_000, 86_400_000],
+    ['EMAIL_DLQ_RETENTION_DAYS', 1, 30],
   ] as const)('%s acepta solo enteros en %i..%i', (key, min, max) => {
     for (const good of [min, max]) {
       expect(

@@ -26,7 +26,7 @@ import type {
   NotificationMessageRecord,
   RenderedEmail,
 } from '@app/notifications';
-import { wrapJobData } from '@app/queue';
+import { DeadLetterQueue, wrapJobData } from '@app/queue';
 import type { DeadLetterPayload } from '@app/queue';
 import { DiscardingMessageStatusWriter } from './discarding-message-status.writer';
 import { EmailProcessor } from './email.processor';
@@ -35,6 +35,7 @@ import { removeSecrets } from './remove-secrets';
 const OTP = randomBytes(8).toString('hex');
 const TO = 'persona.privada@example.invalid';
 const TTL_MS = 900_000;
+const RETENTION_MS = 14 * 86_400_000;
 const CONTEXT = { requestId: 'req-correo-1', tenantId: 'tenant-1' };
 const welcome: EmailJobRequest = {
   idempotencyKey: randomUUID(),
@@ -93,6 +94,7 @@ function memoryQueue(name: string, defaults: DefaultJobOptions = {}) {
           // Como en Redis: lo guardado no comparte referencias.
           data: structuredClone(data),
           opts: { ...defaults, ...opts },
+          timestamp: opts.timestamp ?? Date.now(),
           attemptsMade: 0,
           stacktrace: [] as string[],
           state: 'waiting',
@@ -112,6 +114,13 @@ function memoryQueue(name: string, defaults: DefaultJobOptions = {}) {
     getFailed: () =>
       Promise.resolve([...jobs.values()].filter((j) => j.state === 'failed')),
     getFailedCount: () => Promise.resolve(jobs.size),
+    clean: (grace: number) => {
+      const old = [...jobs.values()].filter(
+        ({ timestamp }) => timestamp <= Date.now() - grace,
+      );
+      for (const { id } of old) jobs.delete(id!);
+      return Promise.resolve(old.map(({ id }) => id!));
+    },
   };
   return { jobs, queue: queue as typeof queue & Queue };
 }
@@ -204,9 +213,17 @@ describe('EmailProcessor', () => {
     );
     const dlq = memoryQueue(`${EMAIL_QUEUE}.dlq`);
     const messages = new InMemoryMessages();
-    const processor = new EmailProcessor(dlq.queue, sender, renderer, messages);
+    const processor = new EmailProcessor(
+      dlq.queue,
+      sender,
+      renderer,
+      messages,
+      RETENTION_MS,
+      email.queue,
+    );
     const producer = new EmailQueueProducer(email.queue, {
       ttlMs: TTL_MS,
+      deadLetter: new DeadLetterQueue(dlq.queue),
     });
     const enqueue = (request: EmailJobRequest, tenantId = CONTEXT.tenantId) =>
       RequestContext.run({ ...CONTEXT, tenantId }, () =>
@@ -278,6 +295,7 @@ describe('EmailProcessor', () => {
       dlq,
       messages,
       processor,
+      producer,
       inject,
       enqueue,
       attempt,
@@ -929,11 +947,86 @@ describe('EmailProcessor', () => {
         new FakeSender(),
         new FakeRenderer(),
         writer,
+        RETENTION_MS,
+        email.queue,
       );
       await enqueue(welcome);
       const job = email.jobs.get(idOf(welcome))!;
       await processor.onCompleted(job, await processor.process(job));
       expect(lines).toEqual([]);
+    });
+  });
+
+  describe('DLQ (BE-07-004-FIX)', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('ni la dirección ni las variables se conservan pasada la retención', async () => {
+      const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const { deliver, email, dlq, processor } = setup(
+        failing(new EmailSendError('rejected')),
+      );
+      await deliver(welcome);
+      const sweep = async () => {
+        await processor.deadLetter.reconcile(email.queue);
+        await processor.deadLetter.purgeExpired();
+        return JSON.stringify([...dlq.jobs.values(), ...email.jobs.values()]);
+      };
+      clock.mockReturnValue(now + RETENTION_MS - 1);
+      expect(await sweep()).toContain(TO);
+      expect(dlq.jobs.size).toBe(1);
+      clock.mockReturnValue(now + RETENTION_MS);
+      expect(await sweep()).toBe('[]');
+      // La conciliación no la vuelve a crear.
+      expect(await sweep()).toBe('[]');
+    });
+
+    it.each([
+      ['se descarta', false],
+      ['si no se puede, se registra y el mensaje queda sent', true],
+    ])(
+      'al enviar un reintento, el envío sustituido %s',
+      async (_name, broken) => {
+        const { deliver, dlq, email, messages } = setup(
+          failing(new EmailSendError('rejected')),
+        );
+        await deliver(welcome);
+        expect(dlq.jobs.size).toBe(1);
+        const retry = { ...welcome, idempotencyKey: randomUUID() };
+        messages.seed(retry);
+        Object.assign(messages.rows[0], {
+          status: 'failed',
+          retryOf: welcome.idempotencyKey,
+        });
+        if (broken) {
+          jest
+            .spyOn(dlq.queue, 'getJob')
+            .mockRejectedValue(new Error(`caído: ${TO}`));
+        }
+        lines.length = 0;
+        await deliver(retry);
+        expect(messages.rows[0].status).toBe('sent');
+        expect(dlq.jobs.size).toBe(broken ? 1 : 0);
+        expect(email.jobs.has(idOf(welcome))).toBe(broken);
+        expect(lines).toHaveLength(broken ? 1 : 0);
+        if (broken) expect(lines[0]).toContain('No se pudo descartar');
+      },
+    );
+
+    it('descartado al reintentar a mano: ni replay ni conciliación lo repiten', async () => {
+      const { deliver, email, dlq, processor, producer } = setup(
+        failing(new EmailSendError('rejected')),
+      );
+      await deliver(welcome);
+      await producer.discard(CONTEXT.tenantId, welcome.idempotencyKey);
+      await expect(
+        processor.deadLetter.replay(idOf(welcome), email.queue),
+      ).rejects.toThrow('no está en la DLQ');
+      await processor.deadLetter.reconcile(email.queue);
+      expect(dlq.jobs.size).toBe(0);
+      expect(email.jobs.size).toBe(0);
     });
   });
 

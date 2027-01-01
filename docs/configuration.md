@@ -34,6 +34,7 @@ mostrar valores**. `libs/config/src/app-schemas.spec.ts` comprueba que este docu
 | `EMAIL_QUEUE_ATTEMPTS` | worker | no (default) | no | `5` | `6` | Intentos totales de envío de cada correo (1–8; `1` = sin reintentos). Solo se reintentan los fallos temporales. |
 | `EMAIL_QUEUE_BACKOFF_MS` | worker | no (default) | no | `5000` | `10000` | Espera (ms, 1000–60000) antes del primer reintento de un correo; se duplica en cada uno. Con los valores por defecto las esperas suman 75 s (5, 10, 20 y 40 s); con los máximos de ambas variables, 2 h 7 min. |
 | `EMAIL_QUEUE_TTL_MS` | worker | no (default) | no | `900000` | `600000` | Plazo (ms, 60000–86400000) de un correo que se encola sin fecha límite propia (`expiresAt`). Al vencer ya no se envía ni se reintenta, y se borran sus secretos. Lo aplica la app que encola. Si es menor que la suma de esperas de los reintentos, el correo caduca antes de agotarlos. |
+| `EMAIL_DLQ_RETENTION_DAYS` | worker | no (default) | no | `14` | `7` | Días (1–30) que se conserva un correo fallido en la DLQ `email.dlq`, con la dirección completa y las variables, contados desde el fallo. Al vencer, la conciliación de la DLQ (cada 5 min, con un Worker en marcha) quita la entrada y el job fallido original. |
 | `API_READINESS_TIMEOUT_MS` | api | no (default) | no | `1000` | `800` | Tiempo máximo (ms, 100–5000) de **cada** comprobación de `GET /ready` de la API (PostgreSQL y Redis corren en paralelo). Si se agota, esa dependencia = `down`. |
 
 «no (default)» significa que la variable puede omitirse y se usa el default; si se define, debe

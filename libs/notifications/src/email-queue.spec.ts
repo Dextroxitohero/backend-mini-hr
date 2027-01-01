@@ -75,12 +75,14 @@ describe('EmailQueueProducer', () => {
   function setup() {
     const add = jest.fn().mockResolvedValue({ id: request.idempotencyKey });
     const getJob = jest.fn();
+    const discard = jest.fn().mockResolvedValue(true);
     return {
       add,
       getJob,
+      discard,
       producer: new EmailQueueProducer(
         { add, getJob, name: EMAIL_QUEUE },
-        { ttlMs: TTL_MS },
+        { ttlMs: TTL_MS, deadLetter: { discard } },
       ),
     };
   }
@@ -206,27 +208,69 @@ describe('EmailQueueProducer', () => {
   describe('find', () => {
     const payload = { ...request, expiresAt: at(TTL_MS) };
 
-    it('devuelve los datos del job del tenant, con y sin sobre', async () => {
+    it('devuelve los datos del job del tenant, con y sin sobre, y si falló', async () => {
       const { getJob, producer } = setup();
       const context = { requestId: 'req-1', tenantId: 'tenant-1' };
-      for (const data of [wrapJobData(payload, context), payload]) {
-        getJob.mockResolvedValueOnce({ data });
+      for (const [data, failed] of [
+        [wrapJobData(payload, context), true],
+        [payload, false],
+      ]) {
+        const isFailed = () => Promise.resolve(failed);
+        getJob.mockResolvedValueOnce({ data, isFailed });
         await expect(
           producer.find('tenant-1', request.idempotencyKey),
-        ).resolves.toEqual(payload);
+        ).resolves.toEqual({ failed, payload });
       }
       expect(getJob).toHaveBeenCalledWith(`tenant-1/${request.idempotencyKey}`);
     });
 
-    it.each([
-      ['no existe', undefined],
-      ['ya no tiene datos válidos', { data: { invalid: true } }],
-    ])('null si el job %s', async (_name, job) => {
+    it('null si el job no existe; sin datos, si no son válidos', async () => {
       const { getJob, producer } = setup();
-      getJob.mockResolvedValueOnce(job);
+      getJob.mockResolvedValueOnce(undefined).mockResolvedValueOnce({
+        data: { invalid: true },
+        isFailed: () => Promise.resolve(true),
+      });
+      const find = () => producer.find('tenant-1', request.idempotencyKey);
+      await expect(find()).resolves.toBeNull();
+      await expect(find()).resolves.toEqual({ failed: true, payload: null });
+    });
+  });
+
+  describe('discard', () => {
+    const id = `tenant-1/${request.idempotencyKey}`;
+
+    it('descarta la entrada de la DLQ del job del tenant', async () => {
+      const { discard, getJob, producer } = setup();
+      await producer.discard('tenant-1', request.idempotencyKey);
+      expect(discard).toHaveBeenCalledWith(
+        id,
+        expect.objectContaining({ name: EMAIL_QUEUE }),
+      );
+      expect(getJob).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['quita el job si falló', true, 1],
+      ['no toca un job que no falló (caso negativo)', false, 0],
+    ])('sin entrada: %s', async (_name, failed, removed) => {
+      const { discard, getJob, producer } = setup();
+      discard.mockResolvedValueOnce(false);
+      const remove = jest.fn();
+      getJob.mockResolvedValueOnce({
+        isFailed: () => Promise.resolve(failed),
+        remove,
+      });
+      await producer.discard('tenant-1', request.idempotencyKey);
+      expect(getJob).toHaveBeenCalledWith(id);
+      expect(remove).toHaveBeenCalledTimes(removed);
+    });
+
+    it('sin entrada ni job no hace nada', async () => {
+      const { discard, producer } = setup();
+      discard.mockResolvedValueOnce(false);
       await expect(
-        producer.find('tenant-1', request.idempotencyKey),
-      ).resolves.toBeNull();
+        producer.discard('tenant-1', request.idempotencyKey),
+      ).resolves.toBeUndefined();
     });
   });
 

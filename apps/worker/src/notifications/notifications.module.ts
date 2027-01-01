@@ -13,14 +13,14 @@ import {
 } from '@app/notifications';
 import { QueueModule } from '@app/queue';
 import { DiscardingMessageStatusWriter } from './discarding-message-status.writer';
-import { EmailProcessor } from './email.processor';
+import { EMAIL_DLQ_RETENTION_MS, EmailProcessor } from './email.processor';
 import { EmailSecretsSweeper } from './email-secrets.sweeper';
 import { EmailWorkerHeartbeat } from './email-worker.heartbeat';
 
 /**
  * Cola `email` con su processor, el repaso de secretos y la señal de vida, y
- * `EmailSender` con el adaptador que indica la configuración. En `production` sin clave o remitente, `register` lanza y el
- * Worker no arranca.
+ * `EmailSender` con el adaptador que indica la configuración. En `production`
+ * sin clave o remitente, `register` lanza y el Worker no arranca.
  */
 @Module({})
 export class NotificationsModule {
@@ -52,6 +52,10 @@ export class NotificationsModule {
         {
           provide: MessageStatusWriter,
           useClass: DiscardingMessageStatusWriter,
+        },
+        {
+          provide: EMAIL_DLQ_RETENTION_MS,
+          useValue: config.EMAIL_DLQ_RETENTION_DAYS * 86_400_000,
         },
         EmailProcessor,
         EmailSecretsSweeper,

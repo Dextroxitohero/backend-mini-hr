@@ -13,7 +13,7 @@ export const MESSAGE_STATUSES = [
 ] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
-/** `enqueue_failed`: se registró, pero no llegó a la cola. */
+/** `enqueue_failed`: se registró, pero no consta que llegara a la cola. */
 export type MessageFailureReason = EmailSendErrorCode | 'enqueue_failed';
 
 /** Lo que cambia mientras se envía un mensaje. */
@@ -55,11 +55,16 @@ export interface NotificationMessageRecord extends MessageDelivery {
    * único por tenant, y con él informa el Worker.
    */
   readonly idempotencyKey: string;
+  /**
+   * Clave del envío al que sustituyó el último reintento, o `null`. Si ese
+   * reintento no llegó a la cola, los datos del correo siguen en su job.
+   */
+  readonly retryOf: string | null;
   readonly createdAt: Date;
 }
 
 export type MessageChanges = Partial<MessageDelivery> &
-  Partial<Pick<NotificationMessageRecord, 'idempotencyKey'>>;
+  Partial<Pick<NotificationMessageRecord, 'idempotencyKey' | 'retryOf'>>;
 
 /** Cambio de estado y los estados desde los que se admite. */
 export interface MessageTransition {
@@ -147,7 +152,10 @@ export const toAttempted = (attempts: number): MessageTransition => ({
   changes: { attempts },
 });
 
-/** También desde `failed`: un `replay` desde la DLQ repite la misma clave. */
+/**
+ * También desde `failed`: un `replay` desde la DLQ repite la misma clave, y un
+ * `enqueue_failed` pudo llegar a la cola.
+ */
 export const toSent = (
   delivery: Pick<MessageDelivery, 'attempts'> & {
     readonly provider: string;
@@ -178,8 +186,12 @@ export const toFailed = (
   changes: { ...failure, status: 'failed' },
 });
 
-/** Reintento manual: otro envío del mismo mensaje, con otra clave. */
-export const toRequeued = (idempotencyKey: string): MessageTransition => ({
+/** Reintento manual del mismo mensaje: su clave y la del envío que sustituye. */
+export const toRequeued = (
+  keys: Pick<NotificationMessageRecord, 'idempotencyKey'> & {
+    readonly retryOf: string;
+  },
+): MessageTransition => ({
   from: ['failed'],
-  changes: { ...QUEUED_DELIVERY, idempotencyKey },
+  changes: { ...QUEUED_DELIVERY, ...keys },
 });

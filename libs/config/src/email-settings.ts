@@ -8,7 +8,7 @@ export type EmailConfig = Pick<
 
 export type EmailQueueConfig = Pick<
   WorkerConfig,
-  'EMAIL_QUEUE_ATTEMPTS' | 'EMAIL_QUEUE_BACKOFF_MS'
+  'EMAIL_QUEUE_ATTEMPTS' | 'EMAIL_QUEUE_BACKOFF_MS' | 'EMAIL_DLQ_RETENTION_DAYS'
 >;
 
 export type EmailSettings =

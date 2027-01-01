@@ -19,18 +19,18 @@ const outcome = await sender.send({
 });
 ```
 
-| Paso                                                                | Si no se cumple                                                                              |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| 1. Valida los datos, los valores de la plantilla y la fecha límite  | `EmailSendError`; no se guarda nada                                                          |
-| 2. Consulta `isDeliveryAllowed`; un tipo crítico pasa siempre       | `{ status: 'suppressed' }`; si no se puede leer, el error se propaga                         |
-| 3. Registra el mensaje `queued`, con un UUID que genera el servidor | El error se propaga y no se encola                                                           |
-| 4. Encola                                                           | El mensaje pasa a `failed` (`enqueue_failed`, no reintentable) y lanza `SERVICE_UNAVAILABLE` |
+| Paso                                                                | Si no se cumple                                                                                                                   |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Valida los datos, los valores de la plantilla y la fecha límite  | `EmailSendError`; no se guarda nada                                                                                               |
+| 2. Consulta `isDeliveryAllowed`; un tipo crítico pasa siempre       | `{ status: 'suppressed' }`; si no se puede leer, el error se propaga                                                              |
+| 3. Registra el mensaje `queued`, con un UUID que genera el servidor | El error se propaga y no se encola                                                                                                |
+| 4. Encola                                                           | El mensaje pasa a `failed` (`enqueue_failed`, no reintentable) y lanza `SERVICE_UNAVAILABLE`, salvo que el job sí esté en la cola |
 
 Con `userId: null` no hay preferencias que consultar: solo es para quien aún no tiene cuenta. El módulo que envía no puede indicar el id ni la clave idempotente.
 
 ## Registro de mensajes (BE-07-004)
 
-`MessageRepository` guarda solo metadatos: canal, evento, plantilla y versión, destino **enmascarado**, estado, intentos, proveedor, id externo y fechas. El tipo no tiene campo para el cuerpo, las variables, los secretos ni la dirección completa. La dirección completa sigue en el job de Redis, de donde la toma un reintento.
+`MessageRepository` guarda solo metadatos: canal, evento, plantilla y versión, destino **enmascarado**, estado, intentos, proveedor, id externo y fechas. El tipo no tiene campo para el cuerpo, las variables, los secretos ni la dirección completa. La dirección completa sigue en el job de Redis, de donde la toma un reintento, y en la DLQ si falla (ver «Retención de la DLQ»).
 
 ```
 queued → sent → delivered
@@ -61,11 +61,23 @@ queued → failed → queued   (reintento manual, si retryable)
 `NotificationSender.retry` vuelve a encolar un mensaje `failed` y `retryable` con **otra** clave idempotente y el plazo por defecto. El id del mensaje no cambia y `attempts` vuelve a 0. Responde `CONFLICT` si:
 
 - su estado no lo permite, u otro reintento se adelantó;
-- el job ya no está en la cola (los fallidos se conservan 14 días);
+- el job ya no está en la cola (los fallidos se conservan 14 días, o `EMAIL_DLQ_RETENTION_DAYS` si es menos);
+- su job no falló: aún puede enviarse, o ya se envió;
 - llevaba secretos: hay que pedir otro código o enlace;
 - sus datos ya no valen para la plantilla, o el usuario desactivó ese tipo después.
 
-Si falla la cola, el mensaje vuelve a su estado anterior y la respuesta es `SERVICE_UNAVAILABLE`. Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
+La clave nueva se guarda en el registro **antes** de encolar y no se deshace, así que el resultado del envío siempre encuentra su mensaje. `retryOf` guarda la del envío sustituido. Si `enqueue` falla:
+
+| ¿Está el job en la cola? | Resultado                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sí                       | Solo se perdió la respuesta: el reintento sigue como si nada                                                                                                      |
+| No, o no se puede saber  | `SERVICE_UNAVAILABLE`; el mensaje queda `failed`, reintentable, con la clave nueva (`enqueue_failed`). Si el job sí llegó, el Worker lo pasa a `sent` al enviarlo |
+
+El siguiente reintento de un `enqueue_failed` busca primero el job de esa clave. Si existe, no encola otro: `CONFLICT`, salvo que haya fallado. Si no existe, toma los datos del job de `retryOf` y repite la misma clave; BullMQ no crea dos jobs con ella.
+
+Después de encolar se descartan el job sustituido y su entrada de la DLQ: un `replay` posterior falla con «El job no está en la DLQ» y no repite el correo. Si no se pudo descartar, o no se sabía si el reintento había llegado, lo repite el Worker al enviarlo. Hasta entonces no hay que hacer `replay` de esa entrada.
+
+Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
 
 ## Alerta de Worker caído
 
@@ -88,6 +100,7 @@ La señal no detecta que caiga solo una de varias réplicas ni que el proveedor 
 ```ts
 await new EmailQueueProducer(queue, {
   ttlMs: config.EMAIL_QUEUE_TTL_MS,
+  deadLetter: new DeadLetterQueue(dlq), // Cola `email.dlq`
 }).enqueue({
   idempotencyKey: messageId, // UUID v4 o v7
   to,
@@ -106,7 +119,7 @@ await new EmailQueueProducer(queue, {
 | Campo                                      | Por qué viaja                                                                                                                                                                 |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `idempotencyKey`                           | UUID del mensaje. Con el tenant forma el `jobId` y la clave que recibe Resend. Va también en los datos porque un `replay` cambia el `jobId`, y el proveedor debe ver la misma |
-| `to`                                       | El registro solo guarda el destino enmascarado. No aparece en logs ni errores; sí se conserva en la DLQ, para el `replay`                                                     |
+| `to`                                       | El registro solo guarda el destino enmascarado. No aparece en logs ni errores; sí se conserva en la DLQ, para el `replay`, hasta que vence su retención                       |
 | `template`, `templateVersion`, `variables` | Referencia y datos mínimos para generar el correo. La versión fija el contenido entre reintentos                                                                              |
 | `secrets`                                  | OTP, tokens y enlaces que los lleven. Solo si la plantilla los necesita                                                                                                       |
 | `expiresAt`                                | Fecha límite del envío (ver «Caducidad»)                                                                                                                                      |
@@ -141,11 +154,22 @@ Con un Worker en marcha y Redis disponible, el máximo es **`expiresAt` + 2 min*
 
 Un `replay` de un correo que tenía secretos falla con `not_replayable`, o con `expired` si ya venció: hay que pedir otro.
 
+### Retención de la DLQ
+
+Una entrada de `email.dlq` lleva la dirección completa y las variables (nombres), sin secretos. Se conserva `EMAIL_DLQ_RETENTION_DAYS`: 14 días por defecto, de 1 a 30, contados desde el fallo.
+
+- **Quién la borra:** la conciliación de la DLQ, que se ejecuta al arrancar el Worker y cada 5 min. No es un TTL de Redis: dejaría el id en la lista de la cola.
+- **El job fallido original** se quita también al vencer ese plazo; si no, la conciliación volvería a copiarlo a la DLQ. Si hay más de 1000 fallidos, puede tardar varios barridos.
+- **Un `replay` que vuelve a fallar** es un fallo nuevo y empieza otro plazo.
+- **Límite:** sin ningún Worker en marcha no se borra nada hasta que arranque uno.
+
+Las demás DLQ no caducan: la retención es la opción `retentionMs` de `DeadLetterQueue`.
+
 ### Deduplicación
 
 `idempotencyKey` debe ser un UUID v4 o v7; si no, `enqueue` rechaza con `invalid_job`. El `jobId` es `<tenantId>/<uuid>` (BullMQ no admite `:`), o solo el UUID si el contexto no tiene tenant, y es también la clave que recibe Resend. El tenant sale del contexto del servidor, no de la petición: el mismo UUID en dos tenants son dos correos.
 
-Una clave que ya tiene job en su tenant no crea otro: ni pendiente, ni completado (24 h), ni fallido (14 días). Para reintentar un fallido se usa `replay` desde la DLQ antes de que caduque, o una clave nueva.
+Una clave que ya tiene job en su tenant no crea otro: ni pendiente, ni completado (24 h), ni fallido (mientras se conserve). Para reintentar un fallido se usa `replay` desde la DLQ antes de que caduque, o una clave nueva.
 
 ### Reintentos
 
@@ -179,7 +203,7 @@ Con el adaptador nulo (`simulated: true`) el job falla sin reintentos con `provi
 - **Sin recursos externos:** el único enlace es el que llega como valor.
 - **No se guarda ni se registra** el correo generado: solo pasa a `EmailSender`.
 
-Una versión publicada no cambia, tampoco en su maquetación: un reintento repite la clave, y Resend rechaza la misma clave con otro contenido. Para cambiarla se añade otra versión y se conserva la anterior mientras queden jobs suyos (hasta 14 días en la DLQ). Los snapshots de `email-templates.spec.ts` fijan cada versión.
+Una versión publicada no cambia, tampoco en su maquetación: un reintento repite la clave, y Resend rechaza la misma clave con otro contenido. Para cambiarla se añade otra versión y se conserva la anterior mientras queden jobs suyos (en la DLQ, hasta `EMAIL_DLQ_RETENTION_DAYS`: 30 días como máximo). Los snapshots de `email-templates.spec.ts` fijan cada versión.
 
 ## Uso del puerto
 
@@ -283,7 +307,7 @@ Cada cambio hace fallar al menos un test:
 
 ### BE-07-004
 
-Son 64 con las de la API (`apps/api/src/modules/notifications/README.md`):
+Son 63 con las de la API (`apps/api/src/modules/notifications/README.md`):
 
 | Grupo                  | Mutaciones comprobadas                                                                                                                                                                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -292,5 +316,16 @@ Son 64 con las de la API (`apps/api/src/modules/notifications/README.md`):
 | Nombres                | Sin rechazar direcciones; rechazar solo `://`; sin NFKC; sin quitar los caracteres invisibles; rechazar cualquier punto entre letras                                                                                                                                                        |
 | Estado desde el Worker | No guardar `sent`; no contar los intentos; `failed` siempre o nunca reintentable, o también con secretos; el adaptador nulo como enviado; sin reintentar la escritura; no guardar `failed` si falla el borrado de secretos                                                                  |
 | Transiciones           | `sent` desde cualquier estado o solo desde `queued`; `failed` desde `sent`; `delivered` desde `queued`                                                                                                                                                                                      |
-| Reintento              | Conservar la clave en el registro o en el job; no exigir `failed` o `retryable`; aceptar un job sin sus secretos; ignorar que otro se adelantó; no volver al estado anterior si falla la cola; no consultar las preferencias                                                                |
+| Reintento              | Conservar la clave en el registro o en el job; no exigir `failed` o `retryable`; aceptar un job sin sus secretos; ignorar que otro se adelantó; no consultar las preferencias                                                                                                               |
 | Señal de vida          | Módulo sin ella; clave sin caducidad; latir sin consumir la cola; latir solo al arrancar; acumular escrituras                                                                                                                                                                               |
+
+### BE-07-004-FIX
+
+Son 33:
+
+| Grupo                     | Mutaciones comprobadas                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retención de la DLQ (M-1) | Purga que no quita nada; barrido sin purga; contar el plazo desde la copia y no desde el fallo; volver a copiar a la DLQ un fallo vencido; dejar su job original, o quitar uno que ya no está fallido; caducar sin la opción; `retentionMs` sin validar; máximo de 31 días; 30 días por defecto; processor sin la retención; días tratados como horas |
+| Respuesta perdida (L-2)   | Volver a la clave anterior; no comprobar si el job llegó; darlo por encolado si no se puede saber; otra clave en vez de repetirla; reintentar un job que no falló; no recurrir a `retryOf`, o hacerlo con cualquier fallo; no guardarlo; `find` que da todo por fallido                                                                               |
+| Descarte en la DLQ (L-3)  | No descartar al reintentar; descartar antes de encolar; que un descarte fallido rechace; no descartar el envío sustituido si el reintento sí llegó; dejar el job si aún no tiene entrada; descartar un job que no falló; Worker que no descarta al enviar                                                                                             |
+| Causas de `409` (API)     | No consultar las preferencias; ignorar que otro reintento se adelantó; no exigir `failed`; no exigir `retryable`; aceptar un job sin sus secretos                                                                                                                                                                                                     |

@@ -51,6 +51,7 @@ type StoredJob = {
   failedReason?: string;
   stacktrace?: string[];
   finishedOn?: number;
+  timestamp?: number;
   remove: () => Promise<void>;
   isFailed: () => Promise<boolean>;
   updateData: (data: unknown) => Promise<void>;
@@ -81,9 +82,15 @@ class FakeQueue {
     return stored;
   }
 
-  add(name: string, data: unknown, opts: { jobId?: string } = {}) {
+  add(
+    name: string,
+    data: unknown,
+    opts: { jobId?: string; timestamp?: number } = {},
+  ) {
     const id = opts.jobId ?? `n${++this.seq}`;
-    if (!this.jobs.has(id)) this.store(id, { name, data });
+    if (!this.jobs.has(id)) {
+      this.store(id, { name, data, timestamp: opts.timestamp ?? Date.now() });
+    }
     return Promise.resolve(this.jobs.get(id)!);
   }
 
@@ -110,6 +117,15 @@ class FakeQueue {
         .filter((j) => j.state === 'waiting')
         .slice(start, end + 1),
     );
+  }
+
+  /** Como BullMQ en `wait`: por la fecha del job. */
+  clean(grace: number, _limit: number, type: string) {
+    const old = [...this.jobs.values()].filter(
+      (j) => j.state === type + 'ing' && j.timestamp! <= Date.now() - grace,
+    );
+    for (const { id } of old) this.jobs.delete(id);
+    return Promise.resolve(old.map(({ id }) => id));
   }
 
   getFailedCount() {
@@ -892,5 +908,85 @@ describe('DeadLetterQueue con sanitizeData (BE-07-002)', () => {
     const updateData = jest.spyOn(original, 'updateData');
     await dlqFor(new FakeQueue('email.dlq')).reconcile(source as never);
     expect(updateData).not.toHaveBeenCalled();
+  });
+});
+
+describe('DeadLetterQueue con retentionMs (BE-07-004-FIX)', () => {
+  const RETENTION_MS = 86_400_000;
+  let clock: jest.SpyInstance;
+  beforeEach(() => {
+    clock = jest.spyOn(Date, 'now').mockReturnValue(FINISHED_ON);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  function setup(retentionMs?: number) {
+    const source = new FakeQueue('email');
+    const queue = new FakeQueue('email.dlq');
+    return {
+      source,
+      queue,
+      dlq: new DeadLetterQueue(queue as never, { retentionMs }),
+    };
+  }
+
+  it('purga cada entrada al cumplir el plazo desde su fallo, no desde la copia', async () => {
+    const { source, queue, dlq } = setup(RETENTION_MS);
+    source.seedFailed('1');
+    source.seedFailed('2', { finishedOn: FINISHED_ON + 10 });
+    // La conciliación los copia medio día después de fallar.
+    clock.mockReturnValue(FINISHED_ON + RETENTION_MS / 2);
+    expect(await dlq.reconcile(source as never)).toMatchObject({ moved: 2 });
+
+    clock.mockReturnValue(FINISHED_ON + RETENTION_MS - 1);
+    expect(await dlq.purgeExpired()).toBe(0);
+    clock.mockReturnValue(FINISHED_ON + RETENTION_MS);
+    expect(await dlq.purgeExpired()).toBe(1);
+    expect([...queue.jobs.keys()]).toEqual(['dl-2']);
+  });
+
+  it('un fallo vencido no vuelve a la DLQ y su job se quita de la cola', async () => {
+    const { source, queue, dlq } = setup(RETENTION_MS);
+    source.seedFailed('1');
+    source.seedFailed('2', { finishedOn: FINISHED_ON + 1 });
+    clock.mockReturnValue(FINISHED_ON + RETENTION_MS);
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      scanned: 2,
+      moved: 1,
+      skipped: 1,
+      errors: 0,
+    });
+    expect([...queue.jobs.keys()]).toEqual(['dl-2']);
+    expect([...source.jobs.keys()]).toEqual(['2']);
+  });
+
+  it('vencido: no quita un job que ya no está en failed; si no puede, cuenta el error', async () => {
+    const { source, dlq } = setup(RETENTION_MS);
+    const alive = source.seedFailed('1');
+    alive.isFailed = () => Promise.resolve(false);
+    source.seedFailed('2').remove = () => Promise.reject(new Error('caído'));
+    clock.mockReturnValue(FINISHED_ON + RETENTION_MS);
+    expect(await dlq.reconcile(source as never)).toMatchObject({
+      moved: 0,
+      skipped: 1,
+      errors: 1,
+    });
+    expect(source.jobs.has('1')).toBe(true);
+  });
+
+  it('sin la opción nada caduca, y la entrada no lleva fecha propia (caso negativo)', async () => {
+    const { source, queue, dlq } = setup();
+    source.seedFailed('1');
+    const add = jest.spyOn(queue, 'add');
+    const clean = jest.spyOn(queue, 'clean');
+    clock.mockReturnValue(FINISHED_ON + 1_000 * RETENTION_MS);
+    expect(await dlq.reconcile(source as never)).toMatchObject({ moved: 1 });
+    expect(await dlq.purgeExpired()).toBe(0);
+    expect(add.mock.calls[0][2]).not.toHaveProperty('timestamp');
+    expect(clean).not.toHaveBeenCalled();
+    expect(source.jobs.size).toBe(1);
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity])('rechaza retentionMs %p', (value) => {
+    expect(() => setup(value)).toThrow('entero positivo');
   });
 });

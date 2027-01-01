@@ -65,6 +65,7 @@ describe('WorkerModule: conciliación periódica de la DLQ', () => {
     REDIS_URL: 'redis://:solo-prueba-unitaria@127.0.0.1:6379/0',
     EMAIL_QUEUE_ATTEMPTS: 5,
     EMAIL_QUEUE_BACKOFF_MS: 5_000,
+    EMAIL_DLQ_RETENTION_DAYS: 14,
   });
 
   beforeAll(() => {

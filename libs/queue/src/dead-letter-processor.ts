@@ -1,14 +1,12 @@
 import { InjectQueue, OnWorkerEvent } from '@nestjs/bullmq';
-import type { Job, Queue } from 'bullmq';
+import type { Job } from 'bullmq';
 import { ContextualProcessor } from './contextual-processor';
 import { DeadLetterQueue, isFinalFailure } from './dead-letter';
-import type { DeadLetterOutcome } from './dead-letter';
+import type { DeadLetterOutcome, DlqQueue } from './dead-letter';
 import { runInJobContext } from './job-context';
 import type { JobContext } from './job-context';
 import { deadLetterQueueName } from './job-policy';
 import { sanitizeError } from './sanitize';
-
-type DlqQueue = Pick<Queue, 'add' | 'getJob' | 'getWaiting' | 'name'>;
 
 /** Resultado del listener `failed`; `error` = no se pudo escribir en la DLQ. */
 export type FailedEventOutcome = DeadLetterOutcome | 'error';

@@ -49,6 +49,7 @@ const message = (
   templateVersion: 1,
   recipient: 'p***@e***.example',
   idempotencyKey: randomUUID(),
+  retryOf: null,
   status: 'queued',
   retryable: false,
   failureReason: null,
@@ -144,12 +145,19 @@ class InMemoryMessages implements MessageRepository {
 const store = new InMemoryMessages();
 const jobs = new Map<string, EmailJobPayload>();
 const enqueue = jest.fn<Promise<void>, [EmailJobRequest]>();
+const findPreferences = jest.fn<Promise<object[]>, []>();
 const queue: EmailJobQueue = {
   enqueue,
-  find: (tenantId, key) =>
-    Promise.resolve(jobs.get(`${tenantId}/${key}`) ?? null),
+  find: (tenantId, key) => {
+    const payload = jobs.get(`${tenantId}/${key}`);
+    return Promise.resolve(payload ? { failed: true, payload } : null);
+  },
+  discard: (tenantId, key) => {
+    jobs.delete(`${tenantId}/${key}`);
+    return Promise.resolve();
+  },
 };
-/** Guarda el job del que sale el reintento. */
+/** Guarda el job fallido del que sale el reintento. */
 const keepJob = (
   { tenantId, idempotencyKey }: NotificationMessageRecord,
   overrides: Partial<EmailJobPayload> = {},
@@ -199,7 +207,7 @@ async function start({ persistence }: { persistence: boolean }) {
       .overrideProvider(EmailJobQueue)
       .useValue(queue)
       .overrideProvider(NotificationPreferenceRepository)
-      .useValue({ findByUser: () => Promise.resolve([]) });
+      .useValue({ findByUser: findPreferences });
   }
   const app = (
     await builder.compile()
@@ -252,6 +260,7 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
     store.reset();
     jobs.clear();
     enqueue.mockReset().mockResolvedValue(undefined);
+    findPreferences.mockReset().mockResolvedValue([]);
     context = actor();
   });
 
@@ -486,6 +495,41 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
       expect(enqueue).not.toHaveBeenCalled();
     });
 
+    it('409 si el usuario desactivó ese tipo no crítico', async () => {
+      const row = failedMessage(1);
+      store.rows = [row];
+      keepJob(row);
+      findPreferences.mockResolvedValue([
+        {
+          tenantId: row.tenantId,
+          userId: row.userId,
+          eventType: 'welcome',
+          channel: 'email',
+          allowed: false,
+        },
+      ]);
+      expect(await api.retry(id(1))).toMatchObject(CONFLICT);
+      expect(store.rows).toEqual([row]);
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+
+    it('409 si hay otro reintento en curso', async () => {
+      const row = failedMessage(1);
+      store.rows = [row];
+      keepJob(row);
+      // Ninguno sigue hasta que los dos han leído el mensaje como failed.
+      let release: () => void = () => undefined;
+      const both = new Promise<void>((resolve) => (release = resolve));
+      findPreferences.mockImplementation(async () => {
+        if (findPreferences.mock.calls.length === 2) release();
+        await both;
+        return [];
+      });
+      const results = await Promise.all([api.retry(id(1)), api.retry(id(1))]);
+      expect(results.map(({ status }) => status).sort()).toEqual([202, 409]);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+    });
+
     it('503 si falla la cola, y sigue siendo reintentable', async () => {
       const row = failedMessage(1);
       store.rows = [row];
@@ -650,6 +694,7 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
     for (const call of [
       jobQueue.find('tenant-a', id(1)),
       jobQueue.enqueue({} as EmailJobRequest),
+      jobQueue.discard('tenant-a', id(1)),
     ]) {
       await expect(call).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     }
