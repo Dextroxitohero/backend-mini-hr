@@ -35,7 +35,7 @@ Hay dos barreras: el repositorio filtra por ámbito y `AccessPolicy` comprueba c
 
 ## Consulta
 
-- **Fechas:** ISO 8601 con `Z` o con desfase `±HH:mm` (en la URL, `+` se escribe `%2B`). `from` se incluye y `to` no.
+- **Fechas:** instantes en UTC con `Z` (`docs/datetime-policy.md`); un desfase `±HH:mm` es `invalid`. `from` se incluye y `to` no.
 - **Rango por defecto:** `to` es ahora y `from`, 30 días antes de `to`.
 - **Errores de rango**, siempre en `from`: `invalid` si no es anterior a `to`; `out_of_range` si pasa de 366 días.
 - **Cursor:** lleva el orden, el fin del rango y la posición. El fin evita que el rango por defecto se mueva entre páginas; un `to` explícito manda sobre él. No está firmado: el ámbito nunca sale de él, así que uno ajeno o inventado solo cambia desde dónde se lee.
@@ -59,7 +59,7 @@ Son 41. Cada cambio, aplicado por separado, hace fallar al menos un test de este
 
 - **Ámbito** (6): empresas como todo el tenant; plataforma como tenant; quitar la segunda barrera en la lista, el detalle o la exportación; `findById` sin ámbito.
 - **Permisos** (4): exportar con el de lectura, en la ruta o en la barrera; ámbito de `audit:export`; `platform-audit` fuera de la lista cerrada.
-- **Consulta** (9): los dos límites del rango; 367 días; 31 por defecto; signo del desfase; `resourceId` de 128; `limit` de 101; orden invertido; id de ruta sin validar.
+- **Consulta** (9): los dos límites del rango; 367 días; 31 por defecto; aceptar un desfase; `resourceId` de 128; `limit` de 101; orden invertido; id de ruta sin validar.
 - **Páginas y cursor** (6): no pedir uno de más; anunciar otra página tras una llena; ignorar el cursor; aceptarlo con otro `sort`; no validar su id; no fijar el fin del rango.
 - **Exportación** (8): 10 001 filas; truncar en vez de `422`; no auditar; actor `user` en plataforma; valores en `changes`; `sort` como filtro; orden fijo; ruta detrás de `:eventId`.
 - **CSV** (4): sin BOM; sin escape; sin el de TAB; comillas sin duplicar.

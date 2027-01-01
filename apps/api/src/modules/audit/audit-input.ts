@@ -132,7 +132,7 @@ function readCriteria(
   };
   const instant = (field: 'from' | 'to', byDefault: () => Date | undefined) => {
     if (query[field] === undefined) return byDefault();
-    const date = parseZonedInstant(query[field]);
+    const date = readInstant(query[field]);
     if (!date) issues.push({ field, issue: 'invalid' });
     return date;
   };
@@ -164,19 +164,11 @@ function readCriteria(
   return { ...filters, from, to };
 }
 
-const WITH_OFFSET = /^(.{19,23})([+-])([01]\d|2[0-3]):([0-5]\d)$/;
-
-/** ISO 8601 con zona: `Z` o un desfase `±HH:mm` (contracts/API.md §13.2). */
-function parseZonedInstant(value: unknown): Date | undefined {
+/** Instante en UTC con `Z` (contracts/API.md §7); un desfase no vale. */
+function readInstant(value: unknown): Date | undefined {
   if (typeof value !== 'string') return undefined;
-  const [, local, sign, hours, minutes] = (WITH_OFFSET.exec(value) ?? []) as (
-    string | undefined
-  )[];
   try {
-    const utc = new Date(parseInstant(local ? `${local}Z` : value));
-    if (!local) return utc;
-    const offsetMs = (Number(hours) * 60 + Number(minutes)) * 60_000;
-    return new Date(utc.getTime() + (sign === '+' ? -offsetMs : offsetMs));
+    return new Date(parseInstant(value));
   } catch {
     return undefined;
   }
