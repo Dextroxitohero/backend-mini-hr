@@ -43,7 +43,8 @@ export class UpdatePreferencesUseCase {
       assertNoCriticalDisabled(settings),
     );
     const saved = await this.preferences.save(tenantId, userId, settings);
-    // Lanza si el adaptador devuelve un registro ajeno.
+    // Un registro ajeno es un 404 auditado. Si el adaptador no cumple el puerto
+    // (p. ej. sin `before`), es un fallo suyo: 500 y ningún evento.
     const [before, after] = this.audited(context, 'out_of_scope', () =>
       [saved.before, saved.after].map((records) =>
         resolvePreferences(tenantId, userId, records),
@@ -60,7 +61,10 @@ export class UpdatePreferencesUseCase {
     return after;
   }
 
-  /** Ejecuta `check` y, si lanza, audita la denegación. */
+  /**
+   * Ejecuta `check` y, si deniega, lo audita. Las denegaciones son siempre
+   * `AppException`; cualquier otro error es un fallo interno y solo se propaga.
+   */
   private audited<T>(
     context: AuthorizationContext,
     reason: PreferenceDenialReason,
@@ -69,7 +73,7 @@ export class UpdatePreferencesUseCase {
     try {
       return check();
     } catch (error) {
-      this.record(context, {}, reason);
+      if (error instanceof AppException) this.record(context, {}, reason);
       throw error;
     }
   }

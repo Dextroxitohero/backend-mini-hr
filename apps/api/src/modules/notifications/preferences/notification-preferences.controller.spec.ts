@@ -580,6 +580,27 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
       );
     });
 
+    it.each<[string, unknown]>([
+      ['sin before', { after: [saved('welcome')] }],
+      ['before null', { before: null, after: [saved('welcome')] }],
+      ['un before con un registro nulo', { before: [null], after: [] }],
+      ['sin after', { before: [] }],
+      ['nada', undefined],
+    ])(
+      '500 sin evento si el adaptador devuelve %s (L-2)',
+      async (_label, result) => {
+        const save = jest
+          .spyOn(store, 'save')
+          .mockResolvedValueOnce(result as never);
+        const res = await api.put({ items: [setting('welcome')] });
+        expect(save).toHaveBeenCalledTimes(1);
+        save.mockRestore();
+        expect(res).toMatchObject({ status: 500, code: 'INTERNAL_ERROR' });
+        expect(res.details).toBeUndefined();
+        expect(record).not.toHaveBeenCalled();
+      },
+    );
+
     it('sin evento al leer, sin sesión, con un cuerpo inválido ni si falla al guardar', async () => {
       await api.get();
       await api.put({ items: [] });

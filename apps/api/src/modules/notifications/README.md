@@ -84,6 +84,7 @@ El reintento y el cambio de preferencias propias emiten un evento de `@app/audit
 - **Sin evento:** lecturas, `400`, `401`, `503`, un mensaje que el repositorio no encuentra (también si es de otro tenant: no se distinguen) y un contexto inválido, que deja un aviso en el log.
 - **Cola caída al reintentar:** un `503` no es una denegación ni un reintento hecho, así que no hay evento, aunque el mensaje cambie de clave.
 - **`out_of_scope` en preferencias:** el `404` llega después de `save`, así que el cambio pudo guardarse.
+- **Adaptador que no cumple el puerto:** si `save` no devuelve `before` o `after`, la respuesta es `500` y no hay evento: no es una denegación. El cambio pudo guardarse, y el error queda en el log.
 
 ## Avisos del proveedor: `POST /webhooks/email-provider`
 

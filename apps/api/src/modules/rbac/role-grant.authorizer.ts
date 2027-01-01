@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AuditSink } from '@app/audit';
-import { PermissionCatalog } from '@app/authz';
+import { PermissionCatalog, copyStringList } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
 import type { ActiveAdministratorRepository } from './active-administrator.repository';
@@ -99,17 +99,20 @@ export class RoleGrantAuthorizer {
     next: readonly string[],
   ): void {
     const denial = checkRolePermissionsChange(actor, role, next, this.catalog);
-    // Comparar con un rol fuera del alcance diría algo de sus permisos, y unos
-    // datos fuera de tipo no se pueden comparar.
+    // Otras reglas deniegan antes de validar las claves: unos datos fuera de tipo
+    // no se pueden comparar, pero la denegación se audita igual.
+    const currentKeys = copyStringList(role.permissionKeys);
+    const nextKeys = copyStringList(next);
+    // Comparar con un rol fuera del alcance diría algo de sus permisos.
     const comparable =
       denial?.reason !== 'out_of_scope' && denial?.reason !== 'invalid_input';
     this.enforce(actor, denial, {
       action: 'role.permissions.update',
       resourceType: 'role',
       resourceId: role.id,
-      ...(comparable && {
-        changes: permissionChanges(role.permissionKeys, next),
-      }),
+      ...(comparable &&
+        currentKeys &&
+        nextKeys && { changes: permissionChanges(currentKeys, nextKeys) }),
     });
   }
 

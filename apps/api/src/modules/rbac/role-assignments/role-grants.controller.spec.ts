@@ -830,6 +830,24 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       );
     });
 
+    it('un rol de sistema con permisos mal formados: 422 y evento sin `changes`', async () => {
+      store.roles = [
+        role('r-1', { type: 'system', permissionKeys: undefined as never }),
+      ];
+      expect(await call(...putKeys('r-1', ['roles:read']))).toEqual(
+        envelope('RBAC_SYSTEM_ROLE_IMMUTABLE'),
+      );
+      expect(record.mock.calls).toEqual(
+        audited({
+          action: 'role.permissions.update',
+          resourceType: 'role',
+          resourceId: 'r-1',
+          outcome: 'denied',
+          reason: 'system_role_immutable',
+        }),
+      );
+    });
+
     it('un rol de sistema no cambia, tampoco con el mismo conjunto', async () => {
       store.roles = [adminRole('admin')];
       const before = saved();

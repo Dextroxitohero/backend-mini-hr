@@ -383,6 +383,69 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
     ).toBe('RBAC_SCOPE_MISMATCH');
   });
 
+  describe('permisos fuera de tipo en un rol que otra regla ya deniega (BE-12-002 L-1)', () => {
+    const MALFORMED: [string, unknown][] = [
+      ['undefined', undefined],
+      ['null', null],
+      ['un texto', 'audit:read'],
+      ['un objeto', { 0: 'audit:read', length: 1 }],
+      ['una lista con algo que no es texto', ['audit:read', 7]],
+    ];
+    const DENIED = [
+      [
+        ACTOR,
+        SYSTEM_ROLE,
+        'RBAC_SYSTEM_ROLE_IMMUTABLE',
+        'system_role_immutable',
+      ],
+      [
+        RESTRICTED_ACTOR,
+        ROLE,
+        'RBAC_PRIVILEGE_ESCALATION',
+        'company_restricted_actor',
+      ],
+    ] as const;
+
+    it.each(MALFORMED)(
+      '%s: 422 y un evento sin `changes`',
+      async (_label, value) => {
+        const record = jest.fn().mockResolvedValue(undefined);
+        const grants = await authorizer(record);
+        for (const [actor, role, code, reason] of DENIED) {
+          // Mal formados los guardados y, después, los nuevos.
+          for (const [current, next] of [
+            [value, ['audit:read']],
+            [['audit:read'], value],
+          ]) {
+            record.mockClear();
+            const error = errorOf(() =>
+              grants.assertCanChangePermissions(
+                actor,
+                { ...role, permissionKeys: current as never },
+                next as never,
+              ),
+            );
+            expect([error.getStatus(), error.code]).toEqual([422, code]);
+            expect(record.mock.calls).toEqual([
+              [
+                {
+                  actor: { type: 'user', id: 'usuario-a' },
+                  action: 'role.permissions.update',
+                  resourceType: 'role',
+                  resourceId: 'rol-x',
+                  tenantId: 'tenant-a',
+                  requestId: null,
+                  outcome: 'denied',
+                  reason,
+                },
+              ],
+            ]);
+          }
+        }
+      },
+    );
+  });
+
   it('lista las claves desconocidas en details, no en la auditoría', async () => {
     const record = jest.fn().mockResolvedValue(undefined);
     const grants = await authorizer(record);
