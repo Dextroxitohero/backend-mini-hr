@@ -25,17 +25,21 @@ export function requestContextMiddleware(
     const started = now();
 
     RequestContext.run({ requestId }, () => {
+      // Con pipelining HTTP/1.1, Node emite `finish` en el contexto de la
+      // respuesta anterior de la conexión: aquí se restaura el propio.
       res.on('finish', () => {
-        logger.log(
-          {
-            msg: 'request completed',
-            method: req.method,
-            path: req.path,
-            status: res.statusCode,
-            durationMs: Math.round((now() - started) * 10) / 10,
-          },
-          'Http',
-        );
+        RequestContext.run({ requestId }, () => {
+          logger.log(
+            {
+              msg: 'request completed',
+              method: req.method,
+              path: req.path,
+              status: res.statusCode,
+              durationMs: Math.round((now() - started) * 10) / 10,
+            },
+            'Http',
+          );
+        });
       });
       next();
     });

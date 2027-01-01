@@ -101,6 +101,22 @@ export function isJobEnvelope(data: unknown): data is JobEnvelope {
   );
 }
 
+/**
+ * ¿Parece un sobre de otra versión (p. ej. en un despliegue gradual)? Basta con
+ * `v` numérico y `meta`: el resto puede haber cambiado. No sirve para leerlo,
+ * solo para no envolverlo otra vez.
+ */
+export function isOtherVersionEnvelope(data: unknown): boolean {
+  if (data === null || typeof data !== 'object') return false;
+  const { v, meta } = data as Record<string, unknown>;
+  return (
+    typeof v === 'number' &&
+    v !== JOB_ENVELOPE_VERSION &&
+    meta !== null &&
+    typeof meta === 'object'
+  );
+}
+
 export interface RestoredJob<T> {
   readonly context: JobContext;
   readonly payload: T;

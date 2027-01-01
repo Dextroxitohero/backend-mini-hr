@@ -471,6 +471,55 @@ describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
     },
   );
 
+  it.each<[string, unknown]>([
+    [
+      'posterior',
+      {
+        v: 2,
+        meta: { requestId: 'req-v2', tenantId: 'tenant-1' },
+        payload: { to: 'persona@example.test' },
+      },
+    ],
+    ['anterior', { v: 0, meta: { tenantId: 'tenant-1' }, payload: {} }],
+    ['sin `payload`', { v: 3, meta: { tenant: 'tenant-1' }, body: {} }],
+  ])(
+    'replay de un sobre de otra versión (%s): datos intactos',
+    async (_name, data) => {
+      const dlqQueue = new FakeQueue('email.dlq');
+      const target = new FakeQueue('email');
+      const dlq = dlqFor(dlqQueue);
+      await dlq.moveToDeadLetter(
+        job({ data: structuredClone(data) }),
+        new Error('x'),
+      );
+      const newId = await dlq.replay('42', target as never);
+      expect(target.jobs.get(newId)!.data).toEqual(data);
+    },
+  );
+
+  it.each<[string, unknown]>([
+    ['`v` sin `meta`', { v: 2, to: 'persona@example.test' }],
+    ['`meta` nulo', { v: 2, meta: null, payload: {} }],
+    ['`v` que no es un número', { v: 'x', meta: {}, payload: {} }],
+    ['`meta` sin `v`', { meta: { tenantId: 'tenant-1' } }],
+    ['`v: 1` sin `payload`', { v: 1, meta: { tenantId: 'tenant-1' } }],
+    ['nulos', null],
+  ])(
+    'replay de datos de negocio con %s: viajan en un sobre, sin tenant',
+    async (_name, data) => {
+      const dlqQueue = new FakeQueue('email.dlq');
+      const target = new FakeQueue('email');
+      const dlq = dlqFor(dlqQueue);
+      const failed = job({ data });
+      const { requestId } = contextOfJob(failed);
+      await dlq.moveToDeadLetter(failed, new Error('x'));
+      const newId = await dlq.replay('42', target as never);
+      expect(target.jobs.get(newId)!.data).toEqual(
+        wrapJobData(data, { requestId, tenantId: null }),
+      );
+    },
+  );
+
   it('replay: el requestId válido del sobre prevalece sobre el de la entrada', async () => {
     const dlqQueue = new FakeQueue('email.dlq');
     const target = new FakeQueue('email');

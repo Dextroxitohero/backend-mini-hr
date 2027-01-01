@@ -3,14 +3,20 @@ import { AuditSink, LogAuditSink } from '@app/audit';
 import type { NewAuditEvent } from '@app/audit';
 import { JsonLogger, RequestContext } from '@app/common';
 import {
+  ContextualProcessor,
   DeadLetterProcessor,
   DeadLetterQueue,
   JobProducer,
   generatedRequestId,
 } from '@app/queue';
-import type { DeadLetterPayload, FailedEventOutcome } from '@app/queue';
+import type {
+  DeadLetterPayload,
+  FailedEventOutcome,
+  JobContext,
+} from '@app/queue';
 import type { Job } from 'bullmq';
 import { recordSystemAudit } from './record-system-audit';
+import type { SystemAuditScope } from './record-system-audit';
 
 /**
  * API → job → Worker → auditoría, sin Redis. Hoy ningún processor audita: el
@@ -44,7 +50,7 @@ class AuditingProcessor extends DeadLetterProcessor<{ fail?: boolean }, void> {
         action: 'notification-message.retry',
         resourceType: 'notification-message',
         resourceId: 'mensaje-1',
-        tenantId: TENANT,
+        scope: { tenantId: TENANT },
       },
       reason,
     );
@@ -163,7 +169,7 @@ describe('recordSystemAudit: eventos emitidos desde un job', () => {
       action: 'role.update',
       resourceType: 'role',
       resourceId: null,
-      tenantId: TENANT,
+      scope: { tenantId: TENANT },
     } as const;
     recordSystemAudit(sink, forged);
     expect(sink.events[0].actor).toEqual({ type: 'system', id: null });
@@ -224,4 +230,118 @@ describe('recordSystemAudit: eventos emitidos desde un job', () => {
       expect(lines.join()).not.toContain('no válido');
     },
   );
+
+  describe('ámbito del evento (M-1)', () => {
+    const attempt = {
+      action: 'notification-message.retry',
+      resourceType: 'notification-message',
+      resourceId: 'mensaje-1',
+    } as const;
+
+    /** Lo único que se registra de un evento descartado. */
+    const expectSkipped = () => {
+      expect(sink.events).toEqual([]);
+      expect(
+        lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+      ).toEqual([
+        expect.objectContaining({
+          level: 'warn',
+          context: 'SystemAudit',
+          msg: 'system audit event skipped',
+          reason: 'unknown_tenant',
+        }),
+      ]);
+    };
+
+    it('plataforma solo si se pide: tenantId null, sin avisos', () => {
+      recordSystemAudit(sink, { ...attempt, scope: 'platform' });
+      expect(sink.events).toMatchObject([{ tenantId: null }]);
+      expect(sink.events[0]).not.toHaveProperty('scope');
+      expect(lines).toEqual([]);
+    });
+
+    // Solo tipos: lo comprueba `npm run typecheck`; aquí no se ejecuta.
+    it('el tenant de JobContext no compila sin comprobarlo', () => {
+      const typed = (context: JobContext): SystemAuditScope[] => {
+        const { tenantId } = context;
+        return [
+          // @ts-expect-error `null` es «desconocido», no «plataforma».
+          { tenantId },
+          // @ts-expect-error Tampoco omitido.
+          {},
+          // @ts-expect-error Ni `null` en lugar de 'platform'.
+          null,
+          // @ts-expect-error Ni el tenant suelto.
+          tenantId,
+          ...(tenantId === null ? [] : [{ tenantId }]),
+        ];
+      };
+      const untyped = (context: JobContext) =>
+        recordSystemAudit(
+          sink,
+          // @ts-expect-error `tenantId` no sustituye a `scope`.
+          { ...attempt, tenantId: context.tenantId },
+        );
+      expect([typed, untyped]).toHaveLength(2);
+    });
+
+    it.each(['tenant malo', undefined, null, 7])(
+      'job con tenant %p en el sobre: no genera evento ni falla',
+      async (tenantId) => {
+        class ContextTenantProcessor extends ContextualProcessor {
+          protected handle(
+            _payload: unknown,
+            _job: Job,
+            context: JobContext,
+          ): Promise<void> {
+            recordSystemAudit(sink, {
+              ...attempt,
+              scope: { tenantId: context.tenantId as string },
+            });
+            return Promise.resolve();
+          }
+        }
+        await new ContextTenantProcessor().process(
+          asJob({ v: 1, meta: { requestId: 'req-1', tenantId }, payload: {} }),
+        );
+        expectSkipped();
+        expect(JSON.parse(lines[0])).toMatchObject({ requestId: 'req-1' });
+        expect(lines.join()).not.toContain('tenant malo');
+      },
+    );
+
+    it.each<[string, unknown]>([
+      ['ausente', undefined],
+      ['null', null],
+      ['otro texto', 'plataforma'],
+      ['sin tenantId', {}],
+      ['con tenantId vacío', { tenantId: '' }],
+      ['con caracteres de control', { tenantId: 'tenant-1\nfalso' }],
+      ['con un objeto', { tenantId: { id: 'tenant-1' } }],
+    ])('scope %s sin tipar: no genera evento', (_name, scope) => {
+      // Un `tenantId` suelto tampoco se usa en su lugar.
+      const untyped = { ...attempt, scope, tenantId: null } as never;
+      expect(() => recordSystemAudit(sink, untyped)).not.toThrow();
+      expectSkipped();
+      expect(lines.join()).not.toContain('falso');
+    });
+
+    it('un tenantId suelto no sustituye al del ámbito', () => {
+      const untyped = { ...attempt, scope: { tenantId: TENANT } };
+      recordSystemAudit(sink, { ...untyped, tenantId: null } as never);
+      expect(sink.events).toMatchObject([{ tenantId: TENANT }]);
+    });
+
+    it('si el log falla, el job sigue', () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      warn.mockImplementation(() => {
+        throw new Error('sin log');
+      });
+      const untyped = { ...attempt, scope: { tenantId: null } } as never;
+      expect(() => recordSystemAudit(sink, untyped)).not.toThrow();
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+      expect(sink.events).toEqual([]);
+    });
+  });
 });

@@ -1,7 +1,12 @@
 import { formatInstant, isValidRequestId } from '@app/common';
 import { UnrecoverableError } from 'bullmq';
 import type { Job, JobsOptions, Queue } from 'bullmq';
-import { contextOfJob, restoreJobContext, wrapJobData } from './job-context';
+import {
+  contextOfJob,
+  isOtherVersionEnvelope,
+  restoreJobContext,
+  wrapJobData,
+} from './job-context';
 import type { JobContext } from './job-context';
 import { sanitizeError } from './sanitize';
 
@@ -541,6 +546,7 @@ export class DeadLetterQueue {
    * Reencola el job en su cola original con un id nuevo (intentos desde cero)
    * y lo quita de la DLQ. Los datos se reencolan intactos: el sobre conserva
    * el `requestId` original. Si no traían uno válido, llevan el de la entrada.
+   * Un sobre de otra versión no se toca.
    * Devuelve el id del job nuevo.
    *
    * Idempotente ante una caída entre pasos; basta con repetir la llamada:
@@ -602,6 +608,8 @@ export class DeadLetterQueue {
  * `requestId` generado solo se conserva si viaja en el sobre.
  */
 function correlatedData({ data, requestId }: DeadLetterPayload): unknown {
+  // Lleva su propio contexto; envolverlo lo ocultaría, tenant incluido.
+  if (isOtherVersionEnvelope(data)) return data;
   const { context, payload, issue } = restoreJobContext(data);
   // Una entrada antigua o manipulada puede no traer uno válido.
   if (!issue || !isValidRequestId(requestId)) return data;

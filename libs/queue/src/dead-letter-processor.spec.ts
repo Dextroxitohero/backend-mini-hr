@@ -379,4 +379,38 @@ describe('DeadLetterProcessor: onFailed no se redefine (BE-01-FIX-03)', () => {
     );
     expect(JSON.stringify(error.mock.calls)).not.toContain(SECRET);
   });
+
+  it.each([
+    ['not-final', 1],
+    ['moved', 3],
+  ])(
+    '%s dentro de otro contexto: afterFailed usa el del job, sin alterar el ajeno',
+    async (outcome, attemptsMade) => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const seen: unknown[] = [];
+      class Hooked extends DeadLetterProcessor {
+        protected handle(): Promise<unknown> {
+          return Promise.resolve(undefined);
+        }
+        protected override async afterFailed(): Promise<void> {
+          seen.push(RequestContext.current());
+          await new Promise((r) => setImmediate(r));
+          seen.push(RequestContext.current());
+        }
+      }
+      const hooked = new Hooked(new FakeDlq() as never);
+      const failed = job(attemptsMade);
+      failed.data = wrapJobData(
+        {},
+        { requestId: 'req-job', tenantId: 'tenant-job' },
+      );
+      const foreign = { requestId: 'req-ajeno', tenantId: 'tenant-ajeno' };
+      await RequestContext.run(foreign, async () => {
+        expect(await hooked.onFailed(failed, failure())).toBe(outcome);
+        expect(RequestContext.current()).toBe(foreign);
+      });
+      const own = { requestId: 'req-job', tenantId: 'tenant-job' };
+      expect(seen).toEqual([own, own]);
+    },
+  );
 });

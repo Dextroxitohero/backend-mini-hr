@@ -1,5 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
+import { connect } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import type { NextFunction, Request, Response } from 'express';
+import { JsonLogger } from '../logging';
 import { RequestContext } from './request-context';
 import { requestContextMiddleware } from './request-context.middleware';
 
@@ -73,5 +78,60 @@ describe('requestContextMiddleware', () => {
       'Http',
     );
     expect(JSON.stringify(logger.log.mock.calls)).not.toContain('secreto');
+  });
+
+  it('con pipelining, cada petición registra su propio requestId', async () => {
+    const lines: { msg: string; requestId?: string; status: number }[] = [];
+    const jsonLogger = new JsonLogger({
+      service: 'test',
+      levels: ['log'],
+      write: (line) => lines.push(JSON.parse(line) as (typeof lines)[number]),
+    });
+    const pipelined = requestContextMiddleware(jsonLogger);
+    const ids = ['uno', 'dos', 'tres'];
+    const pending: ServerResponse[] = [];
+    const server = createServer((req, res) => {
+      pipelined(req as Request, res as Response, () => {
+        res.statusCode = 200 + pending.push(res);
+        if (pending.length < ids.length) return;
+        // Ya están las tres en la conexión: se contestan de la última a la
+        // primera, y Node retiene las posteriores hasta que sale la primera.
+        for (const waiting of [...pending].reverse()) waiting.end('ok');
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const received = await new Promise<string>((resolve, reject) => {
+        let text = '';
+        connect(port, '127.0.0.1')
+          .on('data', (chunk) => (text += chunk.toString()))
+          .on('end', () => resolve(text))
+          .on('error', reject)
+          .write(
+            ids
+              .map(
+                (id, i) =>
+                  `GET /${id} HTTP/1.1\r\nHost: x\r\nX-Request-Id: ${id}\r\n` +
+                  (i === ids.length - 1 ? 'Connection: close\r\n\r\n' : '\r\n'),
+              )
+              .join(''),
+          );
+      });
+      expect(
+        [...received.matchAll(/^X-Request-Id: (.+?)\r$/gm)].map((m) => m[1]),
+      ).toEqual(ids);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    expect(
+      lines.map(({ msg, status, requestId }) => [msg, status, requestId]),
+    ).toEqual([
+      ['request completed', 201, 'uno'],
+      ['request completed', 202, 'dos'],
+      ['request completed', 203, 'tres'],
+    ]);
   });
 });

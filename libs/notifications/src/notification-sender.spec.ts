@@ -388,6 +388,28 @@ describe('NotificationSender', () => {
       expect(lines).toHaveLength(2);
     });
 
+    it.each(['req-1', 'no válido'])(
+      'con requestId de contexto %p, los avisos conservan el tenant del contexto',
+      async (requestId) => {
+        queue.enqueue.mockRejectedValue(new Error('caída'));
+        messages.transition.mockRejectedValue(new Error('caído'));
+        await expect(
+          RequestContext.run({ requestId, tenantId: 'tenant-a' }, () =>
+            sender.send(welcome),
+          ),
+        ).rejects.toThrow();
+        expect(
+          lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+        ).toMatchObject([
+          { msg: 'No se pudo encolar un mensaje', tenantId: 'tenant-a' },
+          {
+            msg: 'Mensaje sin encolar que sigue queued',
+            tenantId: 'tenant-a',
+          },
+        ]);
+      },
+    );
+
     it('un tenant que el sobre no admite no llega a la cola', async () => {
       await expect(
         sender.send({ ...welcome, tenantId: 'tenant/a' }),
