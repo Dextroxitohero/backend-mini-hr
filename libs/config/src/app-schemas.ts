@@ -7,6 +7,7 @@ import {
   secretUrl,
   url,
   utcTimeZone,
+  webhookSecret,
 } from './fields';
 import type { ConfigOf } from './load-config';
 
@@ -100,6 +101,10 @@ export const apiConfigSchema = {
     default: 1_000,
     description:
       'Tiempo máximo (ms) de cada comprobación de GET /ready de la API interna (PostgreSQL y Redis, en paralelo); si se agota, la dependencia = down.',
+  }),
+  EMAIL_WEBHOOK_SECRET: webhookSecret({
+    description:
+      'Secreto de firma del webhook de Resend (whsec_...). Secreto. Sin él, POST /webhooks/email-provider responde 503 y no acepta ningún aviso.',
   }),
 } as const;
 

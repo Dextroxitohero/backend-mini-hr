@@ -60,7 +60,8 @@ import { UpdatePreferencesUseCase } from './preferences/update-preferences.use-c
       ],
     },
   ],
-  // Para los módulos que envían correos (06-invitations, 02-auth).
-  exports: [NotificationSender],
+  // `NotificationSender`, para los módulos que envían correos (06-invitations,
+  // 02-auth); `MessageRepository`, solo para `EmailWebhookModule`.
+  exports: [NotificationSender, MessageRepository],
 })
 export class NotificationsModule {}

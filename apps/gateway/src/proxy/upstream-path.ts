@@ -1,6 +1,13 @@
 /** Prefijo versionado que el Gateway reenvía a la API interna (contracts/API.md §2). */
 export const PROXIED_PREFIX = '/api/v1';
 
+/**
+ * Webhooks que el Gateway reenvía a la API interna (contracts/API.md §9), fuera
+ * de `/api/v1`. Es una lista cerrada de rutas exactas: un webhook nuevo se añade
+ * aquí, y cualquier otra ruta `/webhooks/*` responde 404 sin llegar a la API.
+ */
+export const PROXIED_WEBHOOKS: readonly string[] = ['/webhooks/email-provider'];
+
 export type UpstreamPath =
   | { readonly kind: 'not-proxied' }
   | { readonly kind: 'invalid' }
@@ -13,10 +20,14 @@ const FORBIDDEN = /%2f|%5c|\\/i;
 /**
  * Decide si una URL de petición se reenvía. Normaliza segmentos `.`/`..`
  * (incluidos `%2e`) y solo reenvía si el resultado sigue bajo `/api/v1`, de
- * modo que `/api/v1/../interno` no escape del prefijo.
+ * modo que `/api/v1/../interno` no escape del prefijo. Un webhook se reenvía solo
+ * si su ruta coincide tal cual, y sin la query: ninguno la usa.
  */
 export function resolveUpstreamPath(originalUrl: string): UpstreamPath {
   const rawPath = originalUrl.split('?')[0] ?? '';
+  if (PROXIED_WEBHOOKS.includes(rawPath)) {
+    return { kind: 'proxied', pathAndQuery: rawPath };
+  }
   // Solo `/api/v1` exacto o `/api/v1/...` (no `/api/v1foo`).
   const afterPrefix = rawPath.charAt(PROXIED_PREFIX.length);
   if (

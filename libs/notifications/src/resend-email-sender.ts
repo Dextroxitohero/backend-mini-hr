@@ -6,6 +6,7 @@ import {
   EmailSendResult,
   assertSendable,
 } from './email-sender';
+import { RESEND_PROVIDER } from './resend-events';
 
 const RESEND_EMAILS_URL = 'https://api.resend.com/emails';
 
@@ -24,7 +25,7 @@ export interface ResendEmailSenderOptions {
 
 /** Adaptador de Resend por su API HTTP (`POST /emails`), sin SDK. */
 export class ResendEmailSender extends EmailSender {
-  readonly provider = 'resend';
+  readonly provider = RESEND_PROVIDER;
   // `#`: ni `JSON.stringify` ni `util.inspect` muestran la clave.
   readonly #apiKey: string;
   private readonly from: string;

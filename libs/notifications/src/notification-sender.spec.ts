@@ -10,6 +10,7 @@ import {
   toDelivered,
   toFailed,
   toSent,
+  toUndelivered,
 } from './messages';
 import type {
   MessageStatus,
@@ -467,6 +468,29 @@ describe('NotificationSender', () => {
       expect(queue.enqueue).not.toHaveBeenCalled();
     });
 
+    it('uno que rebotó se reintenta aunque su job terminara bien', async () => {
+      await send(welcome);
+      const sent = messages.rows[0];
+      const bounced: NotificationMessageRecord = {
+        ...sent,
+        status: 'failed',
+        retryable: true,
+        failureReason: 'bounced',
+      };
+      messages.rows = [bounced];
+      queue.enqueue.mockClear();
+      await expect(sender.retry(bounced)).resolves.toMatchObject({
+        status: 'queued',
+        retryOf: sent.idempotencyKey,
+      });
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+
+      // Pasadas 24 h, el job ya no está.
+      messages.rows = [bounced];
+      queue.jobs.clear();
+      await expect(sender.retry(bounced)).rejects.toMatchObject(conflict);
+    });
+
     it('descarta el envío anterior y su entrada de la DLQ, después de encolar', async () => {
       const message = await failedMessage();
       await sender.retry(message);
@@ -639,6 +663,12 @@ describe('NotificationSender', () => {
           retryable: true,
           failureReason: 'timeout',
         },
+      ],
+      [
+        'no entregado',
+        toUndelivered({ retryable: true, failureReason: 'bounced' }),
+        ['queued', 'sent'],
+        { status: 'failed', retryable: true, failureReason: 'bounced' },
       ],
     ])('%s: solo desde %3$s', async (_name, transition, allowed, changes) => {
       for (const status of STATUSES) {

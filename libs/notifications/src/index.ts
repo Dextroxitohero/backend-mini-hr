@@ -39,6 +39,7 @@ export type {
 export {
   CodeTemplateRenderer,
   EMAIL_TEMPLATE_VERSIONS,
+  carriesSecrets,
 } from './email-templates';
 export type { EmailTemplateCode } from './email-templates';
 export { maskEmail } from './mask-email';
@@ -56,10 +57,12 @@ export {
   MESSAGE_STATUSES,
   MessageRepository,
   MessageStatusWriter,
+  ProviderMessageLocator,
   toAttempted,
   toDelivered,
   toFailed,
   toSent,
+  toUndelivered,
 } from './messages';
 export type {
   MessageChanges,
@@ -76,6 +79,16 @@ export type {
   NotificationOutcome,
   NotificationRequest,
 } from './notification-sender';
+// Avisos de entrega del proveedor (BE-07-005).
+export { ProcessedEventStore } from './processed-events';
+export { WebhookSignatureVerifier } from './webhook-signature';
+export type {
+  SignatureResult,
+  SignedRequest,
+  VerifiedEvent,
+} from './webhook-signature';
+export { RESEND_PROVIDER, parseResendEvent } from './resend-events';
+export type { DeliveryEvent, DeliveryOutcome } from './resend-events';
 // Preferencias por tipo de evento (BE-07-006).
 export {
   NOTIFICATION_CHANNELS,

@@ -27,12 +27,34 @@ describe('resolveUpstreamPath', () => {
     '/api/v1foo',
     '/API/v1/x',
     '/api/v2/x',
+    '/webhooks',
+    '/webhooks/',
+    '/webhooks/stripe',
+    '/webhooks/email-provider/',
+    '/webhooks/email-provider/otro',
+    '/webhooks/email-provider-2',
+    '/webhooks/email-provider/../../health',
+    '/webhooks/./email-provider',
+    '/webhooks/email%2dprovider',
+    '/Webhooks/email-provider',
+    '/api/../webhooks/email-provider',
   ])('no reenvía %p (sigue a Nest)', (input) => {
     expect(resolveUpstreamPath(input)).toEqual({ kind: 'not-proxied' });
   });
 
+  it.each(['/webhooks/email-provider', '/webhooks/email-provider?token=x'])(
+    'reenvía el webhook declarado, %p, sin la query',
+    (input) => {
+      expect(resolveUpstreamPath(input)).toEqual({
+        kind: 'proxied',
+        pathAndQuery: '/webhooks/email-provider',
+      });
+    },
+  );
+
   it.each([
     '/api/v1/../admin',
+    '/api/v1/../../webhooks/email-provider',
     '/api/v1/%2e%2e/admin',
     '/api/v1/%2E%2E/admin',
     '/api/v1/..%2fadmin',

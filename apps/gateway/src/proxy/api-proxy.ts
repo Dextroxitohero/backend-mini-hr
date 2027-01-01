@@ -61,9 +61,10 @@ class BodyLimit extends Transform {
 }
 
 /**
- * Middleware Express del Gateway: reenvía `/api/v1/*` a la API interna en
- * streaming (sin parsear el cuerpo). Fuera de `/api/v1` pasa al siguiente
- * handler (health/ready, 404).
+ * Middleware Express del Gateway: reenvía `/api/v1/*` y los webhooks declarados a
+ * la API interna en streaming, sin parsear ni cambiar el cuerpo (la firma de un
+ * webhook depende de sus bytes). El resto pasa al siguiente handler
+ * (health/ready, 404).
  *
  * Errores (se entregan con `next(err)` al filtro global → envelope):
  * - ruta que escapa del prefijo → 400 BAD_REQUEST;

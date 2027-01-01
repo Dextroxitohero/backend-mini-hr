@@ -6,6 +6,7 @@ import {
   requestContextMiddleware,
 } from '@app/common';
 import type { ApiConfig } from '@app/config';
+import { useEmailWebhookRawBody } from './modules/notifications';
 import { applyApiVersioning, setupOpenApi } from './openapi';
 
 /**
@@ -24,7 +25,10 @@ export function configureHttpApp(
   // Antes que cualquier otra capa: X-Request-Id y contexto para los logs.
   app.use(requestContextMiddleware(logger));
   app.use(ignoreCacheConditionals);
-  // Rutas de negocio bajo /api/v1; /health y /ready sin versión (BE-01-005).
+  // Antes que el parser JSON de Nest, que se monta en `init()`: la firma del
+  // webhook se comprueba sobre los bytes recibidos (BE-07-005).
+  useEmailWebhookRawBody(app);
+  // Rutas de negocio bajo /api/v1; /health, /ready y el webhook, sin versión.
   applyApiVersioning(app);
   // GET /api/v1/openapi.json solo fuera de producción (D-API-3).
   setupOpenApi(app, config.NODE_ENV);

@@ -20,7 +20,7 @@ mostrar valores**. `libs/config/src/app-schemas.spec.ts` comprueba que este docu
 | `NODE_ENV` | gateway, api, worker | sí | no | — | `production` | Ambiente: `development`, `test`, `staging` o `production`. Sin default, para que un despliegue sin ella no arranque como `development`. |
 | `TZ` | gateway, api, worker | no | no | — | `UTC` | Zona horaria del proceso. Si se define debe ser `UTC` o `Etc/UTC` (servidores en UTC, `docs/datetime-policy.md`). |
 | `GATEWAY_PORT` | gateway | no (default) | no | `3000` | `8080` | Puerto HTTP público del Gateway. |
-| `API_INTERNAL_URL` | gateway | sí | no | — | `http://api.internal:3001` | URL base de la API interna (red privada). No admite credenciales embebidas. El Gateway reenvía `/api/v1/*` y consulta `GET <url>/ready`. |
+| `API_INTERNAL_URL` | gateway | sí | no | — | `http://api.internal:3001` | URL base de la API interna (red privada). No admite credenciales embebidas. El Gateway reenvía `/api/v1/*` y `POST /webhooks/email-provider`, y consulta `GET <url>/ready`. |
 | `GATEWAY_PROXY_TIMEOUT_MS` | gateway | no (default) | no | `15000` | `20000` | Inactividad máxima (ms, 1000–120000) de la API interna en el proxy antes de responder `502 UPSTREAM_ERROR`. |
 | `GATEWAY_MAX_BODY_BYTES` | gateway | no (default) | no | `1048576` | `2097152` | Tamaño máximo del cuerpo (bytes, 1 KiB–50 MiB); más grande responde `413`. |
 | `GATEWAY_TRUSTED_PROXY_HOPS` | gateway | no (default) | no | `0` | `1` | Proxies de confianza delante del Gateway (0–10). `0` ignora `X-Forwarded-For` del cliente. |
@@ -35,6 +35,7 @@ mostrar valores**. `libs/config/src/app-schemas.spec.ts` comprueba que este docu
 | `EMAIL_QUEUE_BACKOFF_MS` | worker | no (default) | no | `5000` | `10000` | Espera (ms, 1000–60000) antes del primer reintento de un correo; se duplica en cada uno. Con los valores por defecto las esperas suman 75 s (5, 10, 20 y 40 s); con los máximos de ambas variables, 2 h 7 min. |
 | `EMAIL_QUEUE_TTL_MS` | worker | no (default) | no | `900000` | `600000` | Plazo (ms, 60000–86400000) de un correo que se encola sin fecha límite propia (`expiresAt`). Al vencer ya no se envía ni se reintenta, y se borran sus secretos. Lo aplica la app que encola. Si es menor que la suma de esperas de los reintentos, el correo caduca antes de agotarlos. |
 | `EMAIL_DLQ_RETENTION_DAYS` | worker | no (default) | no | `14` | `7` | Días (1–30) que se conserva un correo fallido en la DLQ `email.dlq`, con la dirección completa y las variables, contados desde el fallo. Al vencer, la conciliación de la DLQ (cada 5 min, con un Worker en marcha) quita la entrada y el job fallido original. |
+| `EMAIL_WEBHOOK_SECRET` | api | no | **sí** | — | `whsec_<clave>` | Secreto de firma del webhook de Resend: `whsec_` y una clave en base64 de al menos 24 bytes. Sin él, en cualquier ambiente, la API arranca con un aviso en el log y `POST /webhooks/email-provider` responde `503` sin aceptar ningún aviso. |
 | `API_READINESS_TIMEOUT_MS` | api | no (default) | no | `1000` | `800` | Tiempo máximo (ms, 100–5000) de **cada** comprobación de `GET /ready` de la API (PostgreSQL y Redis corren en paralelo). Si se agota, esa dependencia = `down`. |
 
 «no (default)» significa que la variable puede omitirse y se usa el default; si se define, debe

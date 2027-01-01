@@ -201,6 +201,39 @@ export function resendApiKey(options: {
   };
 }
 
+/** Svix genera secretos de 24 bytes o más. */
+const WEBHOOK_SECRET_MIN_BYTES = 24;
+
+/**
+ * Secreto de firma de un webhook de Svix (`whsec_` y la clave en base64).
+ * Opcional en el esquema: sin él, la ruta responde 503. Si se define, su formato
+ * se valida siempre; una clave mal copiada rechazaría todos los avisos.
+ */
+export function webhookSecret(options: {
+  description: string;
+}): FieldSpec<string, false> {
+  return {
+    description: options.description,
+    secret: true,
+    required: false,
+    defaultValue: undefined,
+    parse(raw) {
+      assertNotPlaceholder(raw);
+      const key = /^whsec_([A-Za-z0-9+/]+={0,2})$/.exec(raw)?.[1] ?? '';
+      const bytes = Buffer.from(key, 'base64');
+      if (
+        bytes.length < WEBHOOK_SECRET_MIN_BYTES ||
+        bytes.toString('base64') !== key
+      ) {
+        throw new FieldError(
+          'debe ser "whsec_" seguido de una clave en base64 de al menos 24 bytes',
+        );
+      }
+      return raw;
+    },
+  };
+}
+
 const SENDER_NAME = /^[^\p{C}<>@",;:\\]{1,100}$/u;
 const SENDER_LOCAL_PART = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/;
 const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;

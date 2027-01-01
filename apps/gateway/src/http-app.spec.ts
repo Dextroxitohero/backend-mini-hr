@@ -30,9 +30,11 @@ interface Reply {
 function send(
   url: string,
   headers: Record<string, string> = {},
+  body?: Buffer,
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const req = request(url, { headers, agent: false }, (res) => {
+    const method = body ? 'POST' : 'GET';
+    const req = request(url, { method, headers, agent: false }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('error', reject);
@@ -45,7 +47,7 @@ function send(
       );
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -67,6 +69,7 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
   let app: NestExpressApplication;
   let upstream: Server;
   let received: IncomingHttpHeaders[];
+  let bodies: Buffer[];
   /** Respuesta del API interno simulado. */
   let reply: { status: number; headers: OutgoingHttpHeaders; body: string };
 
@@ -75,8 +78,10 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
     trustedHops = 0,
   ): Promise<string> {
     received = [];
+    bodies = [];
     upstream = createServer((req, res) => {
       received.push(req.headers);
+      req.on('data', (chunk: Buffer) => bodies.push(chunk));
       res.writeHead(reply.status, reply.headers);
       res.end(reply.body);
     });
@@ -177,6 +182,38 @@ describe('configureHttpApp del Gateway (BE-01-FIX-07)', () => {
     expect(received[0]).not.toHaveProperty('if-none-match');
     expect(received[0]).not.toHaveProperty('if-modified-since');
     expect(received[0]).not.toHaveProperty('x-mini-hr-user');
+  });
+
+  it('reenvía el webhook de correo con sus cabeceras y los mismos bytes', async () => {
+    reply = { status: 204, headers: {}, body: '' };
+    const base = await start('production');
+    // JSON con espacios y bytes que no son UTF-8: nada se reinterpreta.
+    const body = Buffer.concat([
+      Buffer.from('{ "a":  "ñ" }\n'),
+      Buffer.from([0xff, 0x00]),
+    ]);
+    const signature = {
+      'svix-id': 'msg_sintetico',
+      'svix-timestamp': '1',
+      'svix-signature': 'v1,a v1,b',
+    };
+    const res = await send(
+      `${base}/webhooks/email-provider`,
+      { ...signature, 'x-mini-hr-user': 'inyectado' },
+      body,
+    );
+    expect(res.status).toBe(204);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject(signature);
+    expect(received[0]).not.toHaveProperty('x-mini-hr-user');
+    expect(Buffer.concat(bodies)).toEqual(body);
+  });
+
+  it('un webhook no declarado responde 404 sin llegar a la API interna', async () => {
+    const base = await start();
+    const res = await send(`${base}/webhooks/stripe`, {}, Buffer.from('{}'));
+    expect(res.status).toBe(404);
+    expect(received).toHaveLength(0);
   });
 
   it('un 304 de la API interna se entrega como 502 con envelope', async () => {

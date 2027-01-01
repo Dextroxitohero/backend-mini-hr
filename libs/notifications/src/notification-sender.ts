@@ -137,8 +137,11 @@ export class NotificationSender {
         stored = await find(source);
       }
     }
-    // Un job que no falló aún puede enviarse, o ya se envió.
-    const job = stored?.failed ? retryJobOf(stored.payload, key) : undefined;
+    // Un job que no falló aún puede enviarse, o ya se envió. Si rebotó, su job
+    // terminó bien, pero consta que el correo no se entregó.
+    const finished = stored?.failed || message.failureReason === 'bounced';
+    const job =
+      stored && finished ? retryJobOf(stored.payload, key) : undefined;
     if (!job || !(await this.isAllowed(tenantId, userId, eventType))) {
       throw conflict();
     }

@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Post } from '@nestjs/common';
 import type { LoggerService, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -72,6 +72,12 @@ const LAYERS_WITHOUT_ROUTE: readonly (readonly [
   [
     'ignoreCacheConditionals',
     (handle, { common }) => handle === common.ignoreCacheConditionals,
+  ],
+  // Bytes del webhook de correo, para comprobar su firma; solo rellena
+  // `req.body`, y solo en su ruta (BE-07-005).
+  [
+    'rawParser',
+    (handle, { express }) => String(handle) === String(express.raw()),
   ],
   // Parsers de cuerpo que Nest monta por defecto; solo rellenan `req.body`.
   [
@@ -157,8 +163,8 @@ const layersWithoutRoute = (
 
 interface AppOptions {
   readonly nodeEnv?: NodeEnv;
-  /** Controllers temporales. */
-  readonly controllers?: Type[];
+  /** Controllers temporales; los decoradores de `@app/authz`, de `modules`. */
+  readonly controllers?: Type[] | ((modules: LoadedModules) => Type[]);
   /** Capas temporales, montadas después de `configureHttpApp`. */
   readonly mount?: (
     app: NestExpressApplication,
@@ -191,7 +197,12 @@ async function inspectApp({
     await jest.isolateModulesAsync(async () => {
       const modules = loadModules();
       const app = (
-        await compile(controllers, modules)
+        await compile(
+          typeof controllers === 'function'
+            ? controllers(modules)
+            : controllers,
+          modules,
+        )
       ).createNestApplication<NestExpressApplication>({ logger: false });
       try {
         modules.httpApp.configureHttpApp(
@@ -273,10 +284,11 @@ describe('ApiModule', () => {
         ]);
       });
 
-      it('solo /health y /ready son públicas', () => {
+      it('solo son públicas las rutas operativas y el webhook firmado', () => {
         expect(routesWith(routes, 'public')).toEqual([
           'GET /health',
           'GET /ready',
+          'POST /webhooks/email-provider',
         ]);
       });
 
@@ -342,6 +354,35 @@ describe('ApiModule', () => {
         expect(layers).not.toEqual(KNOWN_LAYERS);
         // Justo detrás de las capas de `configureHttpApp`.
         expect(layers[KNOWN_LAYERS.indexOf('jsonParser')]).toBe(expected);
+      },
+      RELOAD_TIMEOUT_MS,
+    );
+
+    it(
+      'detecta otra ruta /webhooks/*, pública o sin declarar',
+      async () => {
+        const routesWithWebhook = async (isPublic: boolean) => {
+          const { routes } = await inspectApp({
+            controllers: ({ authz }) => {
+              @Controller('webhooks/otro')
+              class OtherWebhookController {
+                @Post()
+                @(isPublic ? authz.Public() : () => undefined)
+                receive() {
+                  return {};
+                }
+              }
+              return [OtherWebhookController];
+            },
+          });
+          return routes;
+        };
+        const route = 'POST /api/v1/webhooks/otro';
+        // La lista exacta de rutas públicas de arriba fallaría con esta.
+        expect(routesWith(await routesWithWebhook(true), 'public')).toContain(
+          route,
+        );
+        expect(undeclared(await routesWithWebhook(false))).toContain(route);
       },
       RELOAD_TIMEOUT_MS,
     );

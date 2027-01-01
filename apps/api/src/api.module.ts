@@ -3,6 +3,7 @@ import type { DynamicModule } from '@nestjs/common';
 import type { ApiConfig } from '@app/config';
 import { HealthModule } from './health';
 import {
+  EmailWebhookModule,
   NOTIFICATIONS_PERMISSIONS,
   NotificationsModule,
 } from './modules/notifications';
@@ -19,7 +20,10 @@ export class ApiModule {
   static forRoot(
     config: Pick<
       ApiConfig,
-      'DATABASE_URL' | 'REDIS_URL' | 'API_READINESS_TIMEOUT_MS'
+      | 'DATABASE_URL'
+      | 'REDIS_URL'
+      | 'API_READINESS_TIMEOUT_MS'
+      | 'EMAIL_WEBHOOK_SECRET'
     >,
   ): DynamicModule {
     return {
@@ -37,6 +41,8 @@ export class ApiModule {
         // Preferencias de notificación propias (BE-07-006) y registro de
         // mensajes (BE-07-004).
         NotificationsModule,
+        // POST /webhooks/email-provider: avisos de entrega (BE-07-005).
+        EmailWebhookModule.forRoot({ secret: config.EMAIL_WEBHOOK_SECRET }),
       ],
     };
   }

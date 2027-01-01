@@ -1,6 +1,6 @@
 # `@app/notifications`
 
-Envío de correo por un puerto desacoplado del proveedor (BE-07-001), cola `email` con reintentos (BE-07-002), plantillas en código (BE-07-003) y registro de mensajes con reintento manual (BE-07-004).
+Envío de correo por un puerto desacoplado del proveedor (BE-07-001), cola `email` con reintentos (BE-07-002), plantillas en código (BE-07-003), registro de mensajes con reintento manual (BE-07-004) y avisos de entrega del proveedor (BE-07-005).
 
 ## Enviar un correo
 
@@ -34,11 +34,12 @@ Con `userId: null` no hay preferencias que consultar: solo es para quien aún no
 
 ```
 queued → sent → delivered
+sent   → failed            (aviso del proveedor: rebote, fallo o supresión)
 queued → failed → queued   (reintento manual, si retryable)
          failed → sent     (replay desde la DLQ)
 ```
 
-`transition` es una única escritura condicional por `(tenantId, idempotencyKey)` y estado de origen. Un aviso repetido, o de un envío que un reintento ya sustituyó, no cambia nada. `delivered` lo usará el webhook (BE-07-005).
+`transition` es una única escritura condicional por `(tenantId, idempotencyKey)` y estado de origen. Un aviso repetido, o de un envío que un reintento ya sustituyó, no cambia nada. `delivered` y el paso de `sent` a `failed` los escribe el webhook (ver «Avisos del proveedor»).
 
 ### Estado desde el Worker
 
@@ -62,7 +63,7 @@ queued → failed → queued   (reintento manual, si retryable)
 
 - su estado no lo permite, u otro reintento se adelantó;
 - el job ya no está en la cola (los fallidos se conservan 14 días, o `EMAIL_DLQ_RETENTION_DAYS` si es menos);
-- su job no falló: aún puede enviarse, o ya se envió;
+- su job no falló: aún puede enviarse, o ya se envió. Si rebotó sí se admite, mientras el job completado se conserve (24 h);
 - llevaba secretos: hay que pedir otro código o enlace;
 - sus datos ya no valen para la plantilla, o el usuario desactivó ese tipo después.
 
@@ -78,6 +79,56 @@ El siguiente reintento de un `enqueue_failed` busca primero el job de esa clave.
 Después de encolar se descartan el job sustituido y su entrada de la DLQ: un `replay` posterior falla con «El job no está en la DLQ» y no repite el correo. Si no se pudo descartar, o no se sabía si el reintento había llegado, lo repite el Worker al enviarlo. Hasta entonces no hay que hacer `replay` de esa entrada.
 
 Tras un error que no aclara si el correo salió (`timeout`, `unexpected`), un reintento puede duplicarlo, porque la clave es otra.
+
+## Avisos del proveedor (BE-07-005)
+
+La ruta, las respuestas y el log están en `apps/api/src/modules/notifications/README.md`.
+
+### Firma
+
+`WebhookSignatureVerifier` comprueba la firma de Svix, que usa Resend: HMAC-SHA256 de `<svix-id>.<svix-timestamp>.<cuerpo>`, con la parte en base64 de `whsec_…` como clave.
+
+- **Cuerpo:** los bytes recibidos. Volver a serializar el JSON cambia la firma.
+- **Varias firmas:** `svix-signature` lleva varias separadas por espacios mientras se rota el secreto. Basta con que una `v1` coincida; las demás versiones se ignoran.
+- **Ventana:** ±5 min respecto al reloj del servidor, la tolerancia de las librerías de Svix. Cada reintento lleva su propia hora, así que no afecta a los avisos que tardan. Dentro de la ventana, una copia la detiene la idempotencia.
+- **Comparación:** en tiempo constante (`timingSafeEqual`).
+
+### Qué hace cada evento de Resend
+
+| Evento                                                        | Cambio                                                    | `failureReason` | `retryable`                      |
+| ------------------------------------------------------------- | --------------------------------------------------------- | --------------- | -------------------------------- |
+| `email.delivered`                                             | `sent → delivered`                                        | —               | —                                |
+| `email.bounced`                                               | `queued, sent → failed`                                   | `bounced`       | Según el rebote (tabla de abajo) |
+| `email.failed`                                                | `queued, sent → failed`                                   | `rejected`      | `false`                          |
+| `email.suppressed`                                            | `queued, sent → failed`                                   | `suppressed`    | `false`                          |
+| `email.sent`                                                  | Ninguno: lo escribe el Worker al enviar                   |                 |                                  |
+| `email.delivery_delayed`                                      | Ninguno: Resend sigue intentándolo                        |                 |                                  |
+| `email.complained`                                            | Ninguno: se entregó, y el destinatario lo marcó como spam |                 |                                  |
+| `email.opened`, `email.clicked`, los demás y los desconocidos | Ninguno                                                   |                 |                                  |
+
+| `bounce.type`                      | `bounce.subType`                                           | `retryable`                                 |
+| ---------------------------------- | ---------------------------------------------------------- | ------------------------------------------- |
+| `Transient` (o `Temporary`)        | `MessageTooLarge`, `ContentRejected`, `AttachmentRejected` | `false`: el mismo correo volvería a rebotar |
+| `Transient` (o `Temporary`)        | Otro                                                       | `true`                                      |
+| `Permanent`, `Undetermined` u otro | Cualquiera                                                 | `false`                                     |
+
+Si la plantilla lleva secretos, `retryable` siempre es `false`: ya se borraron. Un cambio que la tabla no admite, como un rebote después de `delivered`, se ignora. `deliveredAt` es la hora del aviso (`created_at`), o la de recepción si no es válida.
+
+### De qué mensaje es
+
+`ProviderMessageLocator` lo busca por el id del proveedor, el `email_id` del aviso ya verificado. Es la única lectura sin tenant, porque el aviso no lo trae. El tenant sale del mensaje encontrado, y el cambio va por `MessageStatusWriter.transition`, filtrado por él. Ningún otro dato del aviso se usa para localizarlo.
+
+**Para DB-07:** `(provider, providerMessageId)` debe ser único entre todos los tenants, y con RLS esta búsqueda necesita una vía propia que no sea `BYPASSRLS`, por ejemplo una función que devuelva solo esa fila.
+
+### Idempotencia
+
+`ProcessedEventStore` guarda los avisos atendidos con la clave global `(provider, svix-id)`, sin tenant. El `svix-id` es el mismo en todos los reintentos y repeticiones de un aviso.
+
+- **Se guarda después de aplicar el cambio:** si algo falla antes, el reintento lo repite en vez de perderlo. Dos copias a la vez no lo aplican dos veces, porque la transición es una escritura condicional.
+- **No se guardan** los avisos que no cambian ningún estado ni los de un mensaje desconocido.
+- **Retención:** el adaptador debe conservarlos al menos 28 h, lo que duran los reintentos de Resend. Una repetición manual posterior tampoco cambia nada si el estado ya no lo admite.
+
+**Límite:** el Worker guarda el id del proveedor después de enviar. Si el aviso llega antes, o esa escritura falló, el mensaje es desconocido: responde `204`, Resend no lo reintenta y el mensaje queda `sent`. Se puede repetir a mano desde su panel.
 
 ## Alerta de Worker caído
 
@@ -304,6 +355,10 @@ Cada cambio hace fallar al menos un test:
 | Secreto en `variables` | Processor que junta `secrets` con `variables`; `parseEmailJob` sin los nombres de las plantillas; `resetUrl` declarado como variable                                                                                                                                                                                                                                                |
 | Correo no guardado     | Registrar el correo o las variables en el render o en el processor; devolver el correo como resultado del job                                                                                                                                                                                                                                                                       |
 | LOW de BE-07-002-FIX   | Total del repaso leído una sola vez (L-1); `{ invalid: true }` siempre nuevo, o aceptado con otros campos (L-2); `MAX_EMAIL_TTL_MS` de 48 h y margen de reloj a 0 o a 10 min (L-3)                                                                                                                                                                                                  |
+
+### BE-07-005
+
+Son 78 con las de la API, en `apps/api/src/modules/notifications/README.md`.
 
 ### BE-07-004
 

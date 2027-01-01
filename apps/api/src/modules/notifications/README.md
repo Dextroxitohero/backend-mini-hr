@@ -62,6 +62,68 @@ Enviar un crítico con `allowed: true` es válido. Un registro guardado que desa
 | `duplicate`     | Combinación repetida, aunque el valor coincida                                      |
 | `unknown_field` | Campo no admitido, en el cuerpo o en un elemento. Solo se detallan los 20 primeros  |
 
+## Avisos del proveedor: `POST /webhooks/email-provider`
+
+Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webhooks/`. La firma, la interpretación de los avisos y los puertos están en `@app/notifications` (`libs/notifications/README.md`).
+
+**En runtime no cambia ningún mensaje** hasta que haya persistencia (ADR-009): un aviso firmado responde `204` como si fuera de un mensaje desconocido, y no se guarda (`unsaved-webhook-stores.ts`). Al añadir la persistencia hay que sustituir los dos adaptadores a la vez que `UnavailableMessageStore`.
+
+### Orden de las comprobaciones
+
+| Paso | Respuesta                                                                                                                 |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Cuerpo de más de 64 KiB: `413`. Comprimido: `415`                                                                         |
+| 2    | Sin `EMAIL_WEBHOOK_SECRET`: `503`, con cualquier firma                                                                    |
+| 3    | Firma ausente, inválida, caducada o futura: el mismo `401`, sin decir el motivo                                           |
+| 4    | Aviso repetido, que no cambia ningún estado, de un mensaje desconocido o con una transición no válida: `204`, sin cambios |
+| 5    | Falla el registro: `503`, y Resend lo reintenta                                                                           |
+| 6    | Cambia el estado del mensaje: `204`                                                                                       |
+
+### Decisiones
+
+- **Ruta pública:** es la única con `@Public()` que no es operativa; la autentica la firma. `api.module.spec.ts` compara la lista exacta de rutas públicas y de capas montadas, así que otro `/webhooks/*` público, sin declarar o montado con `app.use` hace fallar los tests.
+- **Gateway:** reenvía solo esta ruta exacta (`PROXIED_WEBHOOKS`), sin la query. Cualquier otro `/webhooks/*` responde `404` sin llegar a la API. Un webhook nuevo se añade en `PROXIED_WEBHOOKS`, en `UNVERSIONED_ROUTES` y en la lista del test.
+- **Bytes recibidos:** `useEmailWebhookRawBody` los deja en `req.body` antes que el parser JSON de Nest, y solo en esta ruta. El JSON se interpreta después de comprobar la firma. Si no llega un `Buffer`, responde `401`.
+- **Sin secreto, `503` en vez de no arrancar,** también en `production`: el resto de la API no depende de Resend, que aún no tiene cuenta (D-4). La API avisa en el log al arrancar. Con `503`, Resend reintenta durante unas 28 h y el aviso no se pierde si el secreto se configura a tiempo. Un secreto mal formado sí impide arrancar.
+- **`401` con el envelope común** (§5): es idéntico en todos los casos. El motivo solo queda en el log.
+- **Log:** id del aviso, tipo y resultado. De una petición rechazada, solo el resultado, porque su id no está verificado. Nunca el cuerpo, la dirección, el id del mensaje en Resend ni las cabeceras de firma.
+
+| `result`                                                       | Significado                                                            |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `applied`                                                      | El mensaje cambió de estado                                            |
+| `repeated`                                                     | Ya se había atendido                                                   |
+| `ignored_event`                                                | Ese tipo no cambia ningún estado, o no se entiende                     |
+| `unknown_message`                                              | Ningún mensaje tiene ese id del proveedor                              |
+| `invalid_transition`                                           | El estado del mensaje no admite el cambio                              |
+| `error`                                                        | Falló el registro: `503`                                               |
+| `signature_missing`, `signature_expired`, `signature_mismatch` | Firma ausente o mal formada, fuera de la ventana de 5 min, o no válida |
+
+### Configurar el webhook en Resend
+
+URL `https://<gateway>/webhooks/email-provider`, con los eventos `email.delivered`, `email.bounced`, `email.failed` y `email.suppressed`. El «Signing Secret» va en `EMAIL_WEBHOOK_SECRET`.
+
+## Mutaciones comprobadas (BE-07-005)
+
+Son 78. Cada cambio, aplicado por separado, hace fallar al menos un test:
+
+- **Firma válida, inválida y cuerpo modificado** (11): aceptar sin comparar; no firmar el id, la hora o el cuerpo; clave sin decodificar o con el prefijo; aceptar otra versión; comparar sin igualar longitudes; `204` con firma inválida; atender sin verificar; motivo en la respuesta.
+- **Varias firmas** (3): mirar solo la primera o solo la última; exigir todas.
+- **Caducada y futura** (5): sin ventana; admitir futuras; admitir caducadas; 301 s; límite exclusivo.
+- **Ausente** (3): id con punto; id u hora sin comprobar.
+- **Ruta** (5): `200`; sin `no-store`; con sesión; bajo `/api/v1` y en el OpenAPI; clave visible al inspeccionar.
+- **Sin secreto** (5): `204`; `401`; verificar con una clave vacía; sin aviso al arrancar; `ApiModule` sin pasarlo.
+- **Tamaño y bytes** (7): sin raw body; en todas las rutas; un byte más de límite; límite por defecto de Express; descomprimir; distinguir mayúsculas o la barra final.
+- **Evento repetido** (6): no consultar; no guardar; guardar por mensaje; guardar antes de aplicar; guardar uno desconocido; fallo del registro como `204`.
+- **Transición inválida** (5): `delivered` desde cualquier estado; `failed` desde `delivered`, o solo desde `sent`; hora de recepción en vez de la del aviso; hora sin zona.
+- **Rebote y tipo de evento** (10): siempre o nunca reintentable; por contenido, con secretos o de plantilla desconocida reintentable; `409` al reintentarlo; `complained` o `delivery_delayed` como fallo; `failed` reintentable; JSON roto que lanza.
+- **Mensaje desconocido y tenant** (2): tomar el tenant del cuerpo; buscar con otro proveedor.
+- **Log** (5): cuerpo; id del proveedor; error original; tipo sin comprobar; id sin verificar.
+- **Runtime** (2): `503`; dar todo por repetido.
+- **Configuración** (3): clave corta; base64 sin comprobar; valor en el error.
+- **Gateway y rutas públicas** (6): no reenviar; reenviar todo `/webhooks/*`; reenviar la query; otra ruta `/webhooks/*` pública, sin declarar o montada con `app.use`.
+
+Ningún test detecta que la comparación deje de ser en tiempo constante (`timingSafeEqual`): hay que mirarlo al revisar.
+
 ## Mutaciones comprobadas (BE-07-006)
 
 Son 36. Cada cambio, aplicado por separado, hace fallar al menos un test:

@@ -7,6 +7,7 @@ import {
   CodeTemplateRenderer,
   EMAIL_TEMPLATE_VERSIONS,
   isTemplateSecret,
+  carriesSecrets,
 } from './email-templates';
 import type { EmailTemplateCode } from './email-templates';
 import type {
@@ -419,5 +420,18 @@ describe('CodeTemplateRenderer', () => {
       jest.restoreAllMocks();
     }
     expect(calls).toBe(0);
+  });
+});
+
+describe('carriesSecrets', () => {
+  it.each([
+    ['otp', 1, true],
+    ['invitation', 1, true],
+    ['password-recovery', 1, true],
+    ['welcome', 1, false],
+    ['welcome', 99, true],
+    ['desconocida', 1, true],
+  ])('%s@%i: %s', (code, version, expected) => {
+    expect(carriesSecrets(code, version)).toBe(expected);
   });
 });

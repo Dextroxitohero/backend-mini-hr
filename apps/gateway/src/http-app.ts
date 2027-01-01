@@ -39,7 +39,8 @@ export function configureHttpApp(
   // /api/v1/openapi.json lo sirve la API interna vía el proxy; en producción
   // el Gateway lo corta antes de reenviarlo (BE-01-005, D-API-3).
   app.use(openApiGuard(config.NODE_ENV, config.GATEWAY_MAX_BODY_BYTES));
-  // /api/v1/* -> API interna (BE-01-003). El resto sigue a Nest.
+  // /api/v1/* (BE-01-003) y los webhooks declarados (BE-07-005) -> API interna.
+  // El resto sigue a Nest.
   app.use(
     createApiProxy({
       target: config.API_INTERNAL_URL,

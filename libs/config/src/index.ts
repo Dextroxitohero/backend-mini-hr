@@ -10,6 +10,7 @@ export {
   secretUrl,
   url,
   utcTimeZone,
+  webhookSecret,
 } from './fields';
 export type { FieldSpec } from './fields';
 export {

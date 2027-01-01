@@ -13,8 +13,12 @@ export const MESSAGE_STATUSES = [
 ] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
-/** `enqueue_failed`: se registró, pero no consta que llegara a la cola. */
-export type MessageFailureReason = EmailSendErrorCode | 'enqueue_failed';
+/**
+ * `enqueue_failed`: se registró, pero no consta que llegara a la cola. `bounced`
+ * y `suppressed`: salió, pero el proveedor avisó después de que no se entregó.
+ */
+export type MessageFailureReason =
+  EmailSendErrorCode | 'enqueue_failed' | 'bounced' | 'suppressed';
 
 /** Lo que cambia mientras se envía un mensaje. */
 export interface MessageDelivery {
@@ -86,6 +90,23 @@ export abstract class MessageStatusWriter {
     tenantId: string,
     idempotencyKey: string,
     transition: MessageTransition,
+  ): Promise<NotificationMessageRecord | null>;
+}
+
+/**
+ * Puerto con el que el webhook localiza el mensaje de un aviso del proveedor;
+ * también es el token de Nest.
+ *
+ * Es la única lectura sin tenant: el aviso no lo trae, y se deduce del mensaje.
+ * Por eso solo se usa con un aviso de firma verificada, y lo que se escriba
+ * después va por `MessageStatusWriter`, con el tenant del mensaje. El adaptador
+ * exige que `(provider, providerMessageId)` sea único entre todos los tenants.
+ */
+export abstract class ProviderMessageLocator {
+  /** Mensaje cuyo envío actual tiene ese id del proveedor, o `null`. */
+  abstract findByProviderMessageId(
+    provider: string,
+    providerMessageId: string,
   ): Promise<NotificationMessageRecord | null>;
 }
 
@@ -183,6 +204,19 @@ export const toFailed = (
   },
 ): MessageTransition => ({
   from: ['queued'],
+  changes: { ...failure, status: 'failed' },
+});
+
+/**
+ * El proveedor avisó de que no se entregó. Conserva `attempts` y `sentAt`. No
+ * cambia un `delivered`: un rebote posterior no es un cambio válido.
+ */
+export const toUndelivered = (
+  failure: Pick<MessageDelivery, 'retryable'> & {
+    readonly failureReason: MessageFailureReason;
+  },
+): MessageTransition => ({
+  from: ['queued', 'sent'],
   changes: { ...failure, status: 'failed' },
 });
 

@@ -189,6 +189,15 @@ export function isTemplateSecret(variable: string): boolean {
   return SECRET_NAMES.has(variable);
 }
 
+/**
+ * ¿Lleva secretos un correo de esta plantilla? Se borran al enviarlo, así que no
+ * se puede repetir. Una plantilla desconocida cuenta como que sí.
+ */
+export function carriesSecrets(code: string, version: number): boolean {
+  const template = REGISTRY.get(`${code}@${version}`);
+  return !template || Object.keys(template.secrets).length > 0;
+}
+
 /** El error nombra el campo declarado; nunca un valor ni un nombre ajeno. */
 function invalid(reason: string): EmailSendError {
   return new EmailSendError('invalid_job', { reason });
