@@ -1,4 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { AuditSink } from '@app/audit';
+import type { AuditChange } from '@app/audit';
+import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
 import {
   NotificationPreferenceRepository,
@@ -9,20 +12,86 @@ import type {
   NotificationPreference,
   NotificationPreferenceSetting,
 } from '@app/notifications';
+import { recordContextAudit } from '../../rbac';
+import { preferenceOwnerOf } from './preference-owner';
 import type { PreferenceOwner } from './preference-owner';
 
-/** Sustituye las preferencias indicadas y devuelve todas. */
+type PreferenceDenialReason =
+  'actor_scope_not_allowed' | 'critical_preference' | 'out_of_scope';
+
+/** Sustituye las preferencias propias indicadas, lo audita y devuelve todas. */
 @Injectable()
 export class UpdatePreferencesUseCase {
-  constructor(private readonly preferences: NotificationPreferenceRepository) {}
+  constructor(
+    private readonly preferences: NotificationPreferenceRepository,
+    private readonly audit: AuditSink,
+  ) {}
+
+  /** `preferenceOwnerOf`, que audita el 403 de un contexto de plataforma. */
+  assertOwner(context: AuthorizationContext): PreferenceOwner {
+    return this.audited(context, 'actor_scope_not_allowed', () =>
+      preferenceOwnerOf(context),
+    );
+  }
 
   async execute(
-    { tenantId, userId }: PreferenceOwner,
+    context: AuthorizationContext,
     settings: readonly NotificationPreferenceSetting[],
   ): Promise<NotificationPreference[]> {
-    assertNoCriticalDisabled(settings);
-    const records = await this.preferences.save(tenantId, userId, settings);
-    return resolvePreferences(tenantId, userId, records);
+    const { tenantId, userId } = this.assertOwner(context);
+    this.audited(context, 'critical_preference', () =>
+      assertNoCriticalDisabled(settings),
+    );
+    const saved = await this.preferences.save(tenantId, userId, settings);
+    // Lanza si el adaptador devuelve un registro ajeno.
+    const [before, after] = this.audited(context, 'out_of_scope', () =>
+      [saved.before, saved.after].map((records) =>
+        resolvePreferences(tenantId, userId, records),
+      ),
+    );
+    // Lo efectivo, no lo guardado: registrar lo que ya valía no cambia nada.
+    const changes = after
+      .filter(({ allowed }, index) => allowed !== before[index].allowed)
+      .map(({ eventType, channel }): AuditChange => ({
+        field: `${eventType}.${channel}.allowed`,
+        change: 'updated',
+      }));
+    if (changes.length > 0) this.record(context, { changes });
+    return after;
+  }
+
+  /** Ejecuta `check` y, si lanza, audita la denegación. */
+  private audited<T>(
+    context: AuthorizationContext,
+    reason: PreferenceDenialReason,
+    check: () => T,
+  ): T {
+    try {
+      return check();
+    } catch (error) {
+      this.record(context, {}, reason);
+      throw error;
+    }
+  }
+
+  private record(
+    context: AuthorizationContext,
+    changes: { readonly changes?: readonly AuditChange[] },
+    reason?: PreferenceDenialReason,
+  ): void {
+    recordContextAudit(
+      this.audit,
+      context,
+      {
+        action: 'notification-preference.update',
+        resourceType: 'notification-preference',
+        // Se identifican por su dueño, que es el actor. En plataforma no hay.
+        resourceId: context.tenantId === null ? null : context.userId,
+        companyId: null,
+        ...changes,
+      },
+      reason,
+    );
   }
 }
 

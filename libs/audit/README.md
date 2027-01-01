@@ -1,6 +1,6 @@
 # `@app/audit`
 
-Evento de auditoría común (12-audit, BE-12-001): quién hizo qué, sobre qué recurso, en qué tenant y con qué resultado. Lo usa 05-rbac; los demás módulos emiten aquí los suyos.
+Evento de auditoría común (12-audit, BE-12-001): quién hizo qué, sobre qué recurso, en qué tenant y con qué resultado. Lo usan 05-rbac, 07-notifications y 12-audit; los demás módulos emiten aquí los suyos.
 
 ## Reglas
 
@@ -31,6 +31,8 @@ recordAudit(this.audit, {
 recordAudit(this.audit, attempt, 'role_in_use');
 ```
 
+En la API, usa `recordContextAudit` (`apps/api/src/modules/rbac`): pone el actor (`platform` o `user`) y el tenant del contexto, y no registra nada si es inválido. Para auditar también el `403` del guard, añade `@AuditDenied` a la ruta.
+
 El `requestId` se toma de `RequestContext`. El id y la fecha los pone el adaptador que guarda el evento: por eso se registra un `NewAuditEvent` y se lee un `AuditEvent`.
 
 ## Si algo falla
@@ -48,7 +50,7 @@ Ningún aviso lleva el mensaje del error ni el valor rechazado.
 - **`resourceId`, hasta 257 caracteres:** dos ids de 128 y `/` (contracts/API.md §13.2). Los demás ids, hasta 128.
 - **Caracteres que se aceptan (QA L-2, aceptado):** los ids siguen el criterio de `ResourceIdPipe`, que rechaza C0 y DEL. C1, `U+2028` y las marcas bidi pasan: no rompen la línea JSON, aunque pueden alterar cómo se ve en una terminal.
 - **Ids del contexto fuera de límite (QA L-3):** con un `tenantId` de más de 128 caracteres o con caracteres de control, el evento se rechaza. Esos límites se validan al resolver el contexto, en 02-auth y 03-tenants, no aquí.
-- **Contexto inválido:** no se registra un evento con `tenantId = null`, que significa «operación de plataforma». Quien audita deja solo un aviso sin ids, como `recordRoleAudit` en 05-rbac.
+- **Contexto inválido:** no se registra un evento con `tenantId = null`, que significa «operación de plataforma». Quien audita deja solo un aviso sin ids, como `recordContextAudit` en 05-rbac.
 
 ## Adaptadores
 

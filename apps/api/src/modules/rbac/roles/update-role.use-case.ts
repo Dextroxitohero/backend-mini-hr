@@ -5,7 +5,12 @@ import { AppException } from '@app/common';
 import { recordRoleAudit } from '../record-role-audit';
 import { RoleGrantAuthorizer } from '../role-grant.authorizer';
 import type { UpdateRoleInput } from './role-input';
-import { nameTaken, tenantIdOf, toNaming } from './role-write';
+import {
+  nameTaken,
+  roleFieldChanges,
+  tenantIdOf,
+  toNaming,
+} from './role-write';
 import { RoleRepository } from './role.repository';
 import type { RoleDetail } from './role.repository';
 
@@ -44,6 +49,8 @@ export class UpdateRoleUseCase {
       action: 'role.update',
       resourceType: 'role',
       resourceId: role.id,
+      // Vacía si el `PATCH` repitió los valores que ya tenía.
+      changes: roleFieldChanges(role, { name, description }),
     });
     return result.role;
   }

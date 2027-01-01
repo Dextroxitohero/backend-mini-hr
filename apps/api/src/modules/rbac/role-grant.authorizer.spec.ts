@@ -103,6 +103,7 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         resourceType: 'role',
         resourceId: 'rol-x',
         reason: 'permission_not_held',
+        changes: [{ field: 'permissions', change: 'added' }],
       },
     ],
     [
@@ -153,6 +154,40 @@ describe('RoleGrantAuthorizer (BE-05-007)', () => {
         resourceType: 'role',
         resourceId: 'rol-x',
         reason: 'system_role_immutable',
+        changes: [{ field: 'permissions', change: 'removed' }],
+      },
+    ],
+    // Sin `changes`: dirían algo de los permisos de un rol ajeno.
+    [
+      'cambiar los permisos de un rol de otro tenant',
+      (grants) =>
+        grants.assertCanChangePermissions(
+          ACTOR,
+          { ...ROLE, tenantId: 'tenant-b' },
+          [],
+        ),
+      { status: 404, code: 'NOT_FOUND' },
+      {
+        action: 'role.permissions.update',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'out_of_scope',
+      },
+    ],
+    [
+      'cambiar los permisos de un rol con datos fuera de tipo',
+      (grants) =>
+        grants.assertCanChangePermissions(
+          ACTOR,
+          { ...ROLE, permissionKeys: undefined as never },
+          [],
+        ),
+      { status: 403, code: 'FORBIDDEN' },
+      {
+        action: 'role.permissions.update',
+        resourceType: 'role',
+        resourceId: 'rol-x',
+        reason: 'invalid_input',
       },
     ],
     [

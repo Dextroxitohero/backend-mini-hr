@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AuditSink } from '@app/audit';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
+import { permissionChanges } from '../domain/role-grant.policy';
 import { recordRoleAudit } from '../record-role-audit';
 import { RoleGrantAuthorizer } from '../role-grant.authorizer';
 import { RoleGrantTransactions } from '../role-grant.transactions';
@@ -24,7 +25,7 @@ export class ChangeRolePermissionsUseCase {
     permissionKeys: readonly string[],
   ): Promise<RoleDetail> {
     const tenantId = tenantIdOf(context);
-    const { role, changed } = await this.transactions.run(
+    const { role, changes } = await this.transactions.run(
       tenantId,
       async (tx) => {
         const current = await tx.roles.findById(tenantId, roleId);
@@ -36,7 +37,7 @@ export class ChangeRolePermissionsUseCase {
         );
         // El mismo conjunto no cambia nada: ni `updatedAt` ni la auditoría.
         if (sameKeys(current.permissionKeys, permissionKeys)) {
-          return { role: current, changed: false };
+          return { role: current, changes: null };
         }
         return {
           role: await tx.roles.replacePermissions(
@@ -44,15 +45,16 @@ export class ChangeRolePermissionsUseCase {
             current.id,
             permissionKeys,
           ),
-          changed: true,
+          changes: permissionChanges(current.permissionKeys, permissionKeys),
         };
       },
     );
-    if (changed) {
+    if (changes) {
       recordRoleAudit(this.audit, context, {
         action: 'role.permissions.update',
         resourceType: 'role',
         resourceId: role.id,
+        changes,
       });
     }
     return role;

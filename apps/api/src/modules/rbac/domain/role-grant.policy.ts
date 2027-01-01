@@ -1,3 +1,4 @@
+import type { AuditChange } from '@app/audit';
 import {
   copyCompanyAccess,
   copyStringList,
@@ -117,6 +118,24 @@ export function checkRolePermissionsChange(
     checkRoleMutation(actor, role) ??
     checkContent(actor, role.permissionKeys, next, catalog)
   );
+}
+
+/**
+ * Qué cambia al sustituir `current` por `next`, para la auditoría: si se añaden
+ * o se quitan permisos, sin decir cuáles ni cuántos.
+ */
+export function permissionChanges(
+  current: readonly string[],
+  next: readonly string[],
+): AuditChange[] {
+  const changes: AuditChange[] = [];
+  if (next.some((key) => !current.includes(key))) {
+    changes.push({ field: 'permissions', change: 'added' });
+  }
+  if (current.some((key) => !next.includes(key))) {
+    changes.push({ field: 'permissions', change: 'removed' });
+  }
+  return changes;
 }
 
 /** Asignar un rol a una membresía, sea la del actor o la de otro usuario. */

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuditSink, LogAuditSink } from '@app/audit';
 import {
   EmailJobQueue,
   MessageRepository,
@@ -41,6 +42,8 @@ import { UpdatePreferencesUseCase } from './preferences/update-preferences.use-c
     },
     { provide: MessageRepository, useClass: UnavailableMessageStore },
     { provide: EmailJobQueue, useClass: UnavailableEmailJobQueue },
+    // Solo log hasta que haya persistencia (ADR-009).
+    { provide: AuditSink, useClass: LogAuditSink },
     {
       provide: NotificationSender,
       useFactory: (

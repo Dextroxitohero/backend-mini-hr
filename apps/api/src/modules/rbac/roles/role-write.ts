@@ -1,7 +1,9 @@
+import type { AuditChange } from '@app/audit';
 import type { AuthorizationContext } from '@app/authz';
 import { AppException } from '@app/common';
 import { roleNameKey } from '../domain/role-name';
-import type { RoleNaming } from './role.repository';
+import type { UpdateRoleInput } from './role-input';
+import type { RoleDetail, RoleNaming } from './role.repository';
 
 export const toNaming = (name: string): RoleNaming => ({
   name,
@@ -21,4 +23,25 @@ export const nameTaken = (): AppException =>
 export function tenantIdOf({ tenantId }: AuthorizationContext): string {
   if (tenantId === null) throw new AppException('FORBIDDEN');
   return tenantId;
+}
+
+/** Campos de `current` que cambia un `PATCH`, sin sus valores (12-audit, regla 2). */
+export function roleFieldChanges(
+  current: Pick<RoleDetail, 'name' | 'description'>,
+  { name, description }: UpdateRoleInput,
+): AuditChange[] {
+  const changes: AuditChange[] = [];
+  if (name !== undefined && name !== current.name) {
+    changes.push({ field: 'name', change: 'updated' });
+  }
+  if (description !== undefined && description !== current.description) {
+    const change =
+      description === null
+        ? 'unset'
+        : current.description === null
+          ? 'set'
+          : 'updated';
+    changes.push({ field: 'description', change });
+  }
+  return changes;
 }

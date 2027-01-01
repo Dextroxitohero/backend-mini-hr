@@ -110,5 +110,6 @@ export {
 export type {
   NotificationPreference,
   NotificationPreferenceRecord,
+  SavedPreferences,
   NotificationPreferenceSetting,
 } from './preferences';

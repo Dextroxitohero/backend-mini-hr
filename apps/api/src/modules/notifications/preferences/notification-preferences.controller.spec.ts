@@ -2,6 +2,7 @@ import type { LoggerService } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { OperationObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
+import { AuditSink } from '@app/audit';
 import {
   AuthorizationIdentityProvider,
   RoleAssignmentReadRepository,
@@ -55,6 +56,7 @@ class InMemoryPreferences implements NotificationPreferenceRepository {
     settings: readonly NotificationPreferenceSetting[],
   ) {
     this.calls.push(['save', tenantId, userId]);
+    const before = this.of(tenantId, userId);
     this.records = [
       ...this.records.filter(
         (r) =>
@@ -66,11 +68,12 @@ class InMemoryPreferences implements NotificationPreferenceRepository {
       ),
       ...settings.map((s) => ({ ...s, tenantId, userId })),
     ];
-    return Promise.resolve(this.of(tenantId, userId));
+    return Promise.resolve({ before, after: this.of(tenantId, userId) });
   }
 }
 
 const store = new InMemoryPreferences();
+const record = jest.fn<Promise<void>, unknown[]>();
 /** `null`: sin sesión. */
 let identity: unknown;
 
@@ -132,7 +135,11 @@ async function start({ persistence }: { persistence: boolean }) {
     .overrideProvider(RoleAssignmentReadRepository)
     .useValue({ findByMembership: () => Promise.resolve([]) });
   if (persistence) {
-    builder.overrideProvider(NotificationPreferenceRepository).useValue(store);
+    builder
+      .overrideProvider(NotificationPreferenceRepository)
+      .useValue(store)
+      .overrideProvider(AuditSink)
+      .useValue({ record });
   }
   const app = (
     await builder.compile()
@@ -181,6 +188,7 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
   });
   beforeEach(() => {
     store.reset();
+    record.mockReset().mockResolvedValue(undefined);
     identity = user();
   });
 
@@ -462,6 +470,124 @@ describe('/notification-preferences (contracts/API.md §12)', () => {
       expect(res).toMatchObject({ status: 400, code: 'VALIDATION_FAILED' });
       expect(res.details).toEqual(details);
       expect(store.calls).toEqual([]);
+    });
+  });
+
+  describe('auditoría (BE-12-002)', () => {
+    const headers = { 'x-request-id': 'req-1' };
+    /** Un solo evento, exacto: ni el valor anterior ni el nuevo. */
+    const audited = (event: object) => [
+      [
+        {
+          actor: { type: 'user', id: 'usuario-a' },
+          action: 'notification-preference.update',
+          resourceType: 'notification-preference',
+          resourceId: 'usuario-a',
+          tenantId: 'tenant-a',
+          companyId: null,
+          requestId: 'req-1',
+          ...event,
+        },
+      ],
+    ];
+    const changed = (...fields: string[]) =>
+      audited({
+        outcome: 'succeeded',
+        changes: fields.map((field) => ({ field, change: 'updated' })),
+      });
+
+    it('un evento con las combinaciones que cambian, sea cual sea el valor', async () => {
+      await api.put(
+        { items: [setting('welcome'), setting('invitation')] },
+        headers,
+      );
+      expect(record.mock.calls).toEqual(
+        changed('invitation.email.allowed', 'welcome.email.allowed'),
+      );
+      record.mockClear();
+      // Solo cambia una de las dos enviadas, y en sentido contrario.
+      await api.put(
+        { items: [setting('welcome', true), setting('invitation')] },
+        headers,
+      );
+      expect(record.mock.calls).toEqual(changed('welcome.email.allowed'));
+    });
+
+    it('un contexto self también es el propio usuario', async () => {
+      identity = user({ scope: 'self' });
+      await api.put({ items: [setting('welcome')] }, headers);
+      expect(record.mock.calls).toEqual(changed('welcome.email.allowed'));
+    });
+
+    it('sin evento si nada cambia de verdad', async () => {
+      // Registrar lo que ya valía por defecto.
+      await api.put({ items: [setting('welcome', true)] });
+      // Repetir lo guardado.
+      store.records = [saved('invitation')];
+      await api.put({ items: [setting('invitation')] });
+      // Un crítico siempre estuvo permitido, diga lo que diga el registro.
+      store.records = [saved('otp')];
+      const res = await api.put({ items: [setting('otp', true)] });
+      expect(res.status).toBe(200);
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('422 al desactivar un crítico: critical_preference', async () => {
+      await api.put({ items: [setting('welcome'), setting('otp')] }, headers);
+      expect(record.mock.calls).toEqual(
+        audited({ outcome: 'denied', reason: 'critical_preference' }),
+      );
+    });
+
+    it('403 en plataforma: un solo evento, con actor platform y sin recurso', async () => {
+      identity = user({ scope: 'platform', tenantId: null });
+      await api.put({ items: [setting('welcome')] }, headers);
+      expect(record.mock.calls).toEqual(
+        audited({
+          actor: { type: 'platform', id: 'usuario-a' },
+          tenantId: null,
+          resourceId: null,
+          outcome: 'denied',
+          reason: 'actor_scope_not_allowed',
+        }),
+      );
+    });
+
+    it('404 si el adaptador devuelve las de otro: out_of_scope', async () => {
+      store.leaky = true;
+      store.records = [saved('welcome', { userId: 'usuario-b' })];
+      await api.put({ items: [setting('invitation')] }, headers);
+      expect(record.mock.calls).toEqual(
+        audited({ outcome: 'denied', reason: 'out_of_scope' }),
+      );
+    });
+
+    it('sin evento al leer, sin sesión, con un cuerpo inválido ni si falla al guardar', async () => {
+      await api.get();
+      await api.put({ items: [] });
+      identity = null;
+      await api.put({ items: [setting('welcome')] });
+      identity = user({
+        companyAccess: { kind: 'restricted', companyIds: [] },
+      });
+      await api.put({ items: [setting('welcome')] });
+      identity = user({ scope: 'platform', tenantId: null });
+      await api.get();
+      identity = user();
+      const save = jest
+        .spyOn(store, 'save')
+        .mockRejectedValueOnce(new Error('caída'));
+      expect((await api.put({ items: [setting('welcome')] })).status).toBe(500);
+      save.mockRestore();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('un fallo de la auditoría no cambia la respuesta', async () => {
+      record.mockRejectedValue(new Error('sink caído'));
+      const res = await api.put({ items: [setting('welcome')] });
+      expect(res.body).toEqual(allExcept('welcome'));
+      expect((await api.put({ items: [setting('otp')] })).status).toBe(422);
+      expect(record).toHaveBeenCalledTimes(2);
     });
   });
 

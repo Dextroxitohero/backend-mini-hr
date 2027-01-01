@@ -20,9 +20,10 @@ import {
   NOTIFICATION_CHANNELS,
   NOTIFICATION_EVENT_TYPES,
 } from '@app/notifications';
+import { AuditDenied } from '../../rbac';
 import { GetMessageUseCase } from './get-message.use-case';
 import { ListMessagesUseCase } from './list-messages.use-case';
-import { MessageIdPipe } from './message-id.pipe';
+import { MessageIdPipe, messageIdOrNull } from './message-id.pipe';
 import {
   DEFAULT_MESSAGE_SORT,
   DEFAULT_PAGE_LIMIT,
@@ -131,6 +132,11 @@ export class NotificationMessagesController {
   @Post(':messageId/retry')
   @HttpCode(202)
   @RequirePermissions('notifications:retry')
+  @AuditDenied(
+    'notification-message.retry',
+    'notification-message',
+    ({ messageId }) => messageIdOrNull(messageId),
+  )
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Reintenta un mensaje fallido',

@@ -62,6 +62,29 @@ Enviar un crítico con `allowed: true` es válido. Un registro guardado que desa
 | `duplicate`     | Combinación repetida, aunque el valor coincida                                      |
 | `unknown_field` | Campo no admitido, en el cuerpo o en un elemento. Solo se detallan los 20 primeros  |
 
+## Auditoría (BE-12-002)
+
+El reintento y el cambio de preferencias propias emiten un evento de `@app/audit` (contracts/API.md §13.1) con `recordContextAudit` de 05-rbac. En runtime, `AuditSink` es `LogAuditSink`.
+
+| `action`                         | `resourceId`                                | `companyId`    | `changes`                                                                  |
+| -------------------------------- | ------------------------------------------- | -------------- | -------------------------------------------------------------------------- |
+| `notification-message.retry`     | Id del mensaje                              | La del mensaje |                                                                            |
+| `notification-preference.update` | `userId` del dueño; `null` desde plataforma | `null`         | `<eventType>.<channel>.allowed` con `updated`, sin decir si se activó o no |
+
+| `reason`                  | Cuándo                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `permission_missing`      | Reintentar sin `notifications:retry`. Lo audita el guard, con `companyId: null`: no lee el mensaje                  |
+| `actor_scope_not_allowed` | Desde plataforma, o reintentar con un contexto `self`                                                               |
+| `company_not_held`        | El mensaje es de una empresa fuera del alcance, o de todo el tenant                                                 |
+| `out_of_scope`            | El adaptador devolvió un dato de otro tenant o usuario (no debería: ya filtra)                                      |
+| `not_retryable`           | Cualquier `409` del reintento: su estado, otro en curso, sin datos o secretos, o el destinatario desactivó ese tipo |
+| `critical_preference`     | Desactivar un tipo crítico                                                                                          |
+
+- **Solo lo que cambia:** se comparan las preferencias efectivas antes y después, que `save` devuelve de la misma transacción. Guardar lo que ya valía, aunque no hubiera registro, no emite ningún evento.
+- **Sin evento:** lecturas, `400`, `401`, `503`, un mensaje que el repositorio no encuentra (también si es de otro tenant: no se distinguen) y un contexto inválido, que deja un aviso en el log.
+- **Cola caída al reintentar:** un `503` no es una denegación ni un reintento hecho, así que no hay evento, aunque el mensaje cambie de clave.
+- **`out_of_scope` en preferencias:** el `404` llega después de `save`, así que el cambio pudo guardarse.
+
 ## Avisos del proveedor: `POST /webhooks/email-provider`
 
 Recibe los avisos de entrega de Resend (contracts/API.md §9 y §12.2), en `webhooks/`. La firma, la interpretación de los avisos y los puertos están en `@app/notifications` (`libs/notifications/README.md`).

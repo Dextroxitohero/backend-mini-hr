@@ -504,10 +504,16 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
         ...event,
       },
     ]);
-  const roleEvent = (resourceId: string, reason?: string) => ({
+  /** `changes`: si se añaden o se quitan permisos, sin sus claves. */
+  const roleEvent = (
+    resourceId: string,
+    changes: readonly string[],
+    reason?: string,
+  ) => ({
     action: 'role.permissions.update',
     resourceType: 'role',
     resourceId,
+    changes: changes.map((change) => ({ field: 'permissions', change })),
     ...(reason ? { outcome: 'denied', reason } : { outcome: 'succeeded' }),
   });
   const assignmentEvent = (
@@ -558,7 +564,9 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
           updatedAt: '2026-01-01T00:00:00.000Z',
         });
       }
-      expect(record.mock.calls).toEqual(audited(roleEvent('r-1')));
+      expect(record.mock.calls).toEqual(
+        audited(roleEvent('r-1', ['added', 'removed'])),
+      );
     });
 
     it('PUT conserva o quita claves que el actor no tiene (§11.4)', async () => {
@@ -576,7 +584,14 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       await call(...putKeys('r-1', ['roles:read']));
       await call(...putKeys('r-1', ['roles:update']));
       expect(store.roles[0].permissionKeys).toEqual(['roles:update']);
-      expect(record).toHaveBeenCalledTimes(4);
+      expect(record.mock.calls).toEqual(
+        audited(
+          roleEvent('r-1', ['added', 'removed']),
+          roleEvent('r-1', ['removed']),
+          roleEvent('r-1', ['added']),
+          roleEvent('r-1', ['added', 'removed']),
+        ),
+      );
     });
 
     it('POST asigna con 201 y, si ya existía, responde 200 sin duplicar', async () => {
@@ -728,6 +743,8 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
             reason: 'out_of_scope',
             tenantId: 'tenant-a',
           });
+          // Nada de lo que tiene el recurso ajeno.
+          expect(event).not.toHaveProperty('changes');
         }
       },
     );
@@ -780,12 +797,14 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
         ['roles:read', 'audit:read'],
         ESCALATION,
         'permission_not_held',
+        ['added', 'removed'],
       ],
       [
         'una clave de plataforma',
         ['platform-roles:read'],
         ESCALATION,
         'platform_permission_in_tenant_role',
+        ['added', 'removed'],
       ],
       [
         'claves fuera del catálogo, también si el rol ya las tenía',
@@ -799,13 +818,16 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
           })),
         ),
         'unknown_permission',
+        ['added'],
       ],
-    ])('no guarda %s', async (_label, keys, expected, reason) => {
+    ])('no guarda %s', async (_label, keys, expected, reason, changes) => {
       store.roles = [role('r-1', { permissionKeys: ['vieja:read'] })];
       const before = saved();
       expect(await call(...putKeys('r-1', keys))).toEqual(expected);
       expect(saved()).toEqual(before);
-      expect(record.mock.calls).toEqual(audited(roleEvent('r-1', reason)));
+      expect(record.mock.calls).toEqual(
+        audited(roleEvent('r-1', changes, reason)),
+      );
     });
 
     it('un rol de sistema no cambia, tampoco con el mismo conjunto', async () => {
@@ -824,7 +846,7 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       }
       expect(saved()).toEqual(before);
       expect(record.mock.calls[0]).toEqual(
-        audited(roleEvent('admin', 'system_role_immutable'))[0],
+        audited(roleEvent('admin', ['removed'], 'system_role_immutable'))[0],
       );
     });
 
@@ -837,7 +859,7 @@ describe('permisos y asignaciones de roles (BE-05-006)', () => {
       }
       expect(saved()).toEqual(before);
       expect(record.mock.calls[0]).toEqual(
-        audited(roleEvent('r-1', 'company_restricted_actor'))[0],
+        audited(roleEvent('r-1', [], 'company_restricted_actor'))[0],
       );
     });
   });

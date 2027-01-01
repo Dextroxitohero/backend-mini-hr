@@ -23,6 +23,15 @@ export interface NotificationPreferenceRecord extends NotificationPreferenceSett
 }
 
 /**
+ * Todo lo guardado del usuario antes y después de una escritura, leído en su
+ * misma transacción.
+ */
+export interface SavedPreferences {
+  readonly before: readonly NotificationPreferenceRecord[];
+  readonly after: readonly NotificationPreferenceRecord[];
+}
+
+/**
  * Puerto de preferencias; también es el token de Nest. `tenantId` y `userId`
  * salen siempre del contexto del servidor, nunca de la petición, y el adaptador
  * filtra por ambos.
@@ -36,13 +45,14 @@ export abstract class NotificationPreferenceRepository {
 
   /**
    * Crea o sustituye las combinaciones indicadas, todas o ninguna, y no toca las
-   * demás. Devuelve todo lo guardado del usuario, leído en la misma transacción.
+   * demás. Dos escrituras del mismo usuario se comportan como si fueran una
+   * detrás de otra: cada una devuelve lo que de verdad cambió.
    */
   abstract save(
     tenantId: string,
     userId: string,
     settings: readonly NotificationPreferenceSetting[],
-  ): Promise<readonly NotificationPreferenceRecord[]>;
+  ): Promise<SavedPreferences>;
 }
 
 /**

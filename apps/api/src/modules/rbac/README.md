@@ -177,22 +177,26 @@ Los códigos `RBAC_*` se definen solo en `domain/rbac-errors.ts` y se lanzan con
 
 ## Auditoría
 
-Los eventos son los de `@app/audit` (12-audit, `libs/audit/README.md`). En runtime, hasta que haya persistencia (ADR-009), `AuditSink` es `LogAuditSink`, que escribe una línea en el log estructurado. Cada evento registra quién, qué y sobre qué recurso, sin claves de permiso ni nombres. `outcome` es `succeeded` en un cambio ya guardado y `denied` en un intento denegado, que lleva además el motivo (`reason`).
+Los eventos son los de `@app/audit` (12-audit, `libs/audit/README.md`). En runtime, hasta que haya persistencia (ADR-009), `AuditSink` es `LogAuditSink`, que escribe una línea en el log estructurado. Cada evento registra quién, qué y sobre qué recurso, sin claves de permiso ni nombres de rol. `outcome` es `succeeded` en un cambio ya guardado y `denied` en un intento denegado, que lleva además el motivo (`reason`).
 
-| `action`                  | `resourceType`    | `resourceId`                       |
-| ------------------------- | ----------------- | ---------------------------------- |
-| `role.create`             | `role`            | `<roleId>`, o `null` si se deniega |
-| `role.update`             | `role`            | `<roleId>`                         |
-| `role.delete`             | `role`            | `<roleId>`                         |
-| `role.permissions.update` | `role`            | `<roleId>`                         |
-| `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>`          |
-| `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>`          |
+| `action`                  | `resourceType`    | `resourceId`                       | `changes`                                                                   |
+| ------------------------- | ----------------- | ---------------------------------- | --------------------------------------------------------------------------- |
+| `role.create`             | `role`            | `<roleId>`, o `null` si se deniega |                                                                             |
+| `role.update`             | `role`            | `<roleId>`                         | `name` (`updated`) y `description` (`set`, `unset` o `updated`), si cambian |
+| `role.delete`             | `role`            | `<roleId>`                         |                                                                             |
+| `role.permissions.update` | `role`            | `<roleId>`                         | `permissions`: `added`, `removed` o los dos                                 |
+| `role-assignment.create`  | `role-assignment` | `<membershipId>/<roleId>`          |                                                                             |
+| `role-assignment.delete`  | `role-assignment` | `<membershipId>/<roleId>`          |                                                                             |
 
-Las acciones están en el catálogo cerrado de `@app/audit`. `actor.type` es siempre `user`, con el `userId` del contexto. Con un contexto inválido no se registra el evento: queda un `warn` `audit event rejected` con `action`, `reason` y `requestId`.
+Las acciones están en el catálogo cerrado de `@app/audit`. `actor.type` es `platform` en un contexto de plataforma y `user` en los demás, con el `userId` del contexto. Los roles no tienen empresa: `companyId` es `null`. Con un contexto inválido no se registra el evento: queda un `warn` `audit event rejected` con `action`, `reason` y `requestId`.
 
-No se auditan las lecturas, un `404` porque el repositorio no encontró el rol, los errores de validación, un nombre repetido ni un `403` del guard.
+**`changes`** solo lleva nombres de campo: ni claves de permiso, ni cuántas, ni valores. Un `PATCH` que repite lo que ya había se guarda y se audita con la lista vacía. Al denegar un cambio de permisos, `changes` dice lo que se intentó (contracts/API.md §13.1), salvo con `out_of_scope` o `invalid_input`: diría algo de un rol ajeno, o no se puede comparar.
 
-Se registra con `recordRoleAudit` (`record-role-audit.ts`), que toma el actor y el tenant del contexto y llama a `recordAudit`. No espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; cuando haya persistencia se decidirá si se guarda en la misma transacción (D-14).
+**`403` del guard (BE-12-002):** lo audita `AuditedPermissionsGuard`, el guard global, en las rutas con `@AuditDenied(acción, recurso, id)`. El motivo es `permission_missing`, o `actor_scope_not_allowed` en un contexto de plataforma o `self`. El recurso no se lee: `resourceId` es el de la ruta, escrito por el cliente, y puede no existir; al crear es `null`. Uno que no cumple los límites de `@app/audit` también es `null`. Otro módulo puede usar el decorador (se exporta en `index.ts`) en una ruta de tenant que cambie algo.
+
+No se auditan las lecturas, un `401`, un `404` porque el repositorio no encontró el rol, los errores de validación ni un nombre repetido.
+
+Se registra con `recordContextAudit` (`record-context-audit.ts`), que toma el actor y el tenant del contexto y llama a `recordAudit`; `recordRoleAudit` es lo mismo con los motivos de este módulo. No espera ni lanza. Si falla, se anota en el log: la denegación se mantiene y un cambio ya guardado se responde como tal. Por eso hoy se puede perder el evento de un cambio; cuando haya persistencia se decidirá si se guarda en la misma transacción (D-14).
 
 ## Matriz de autorización (BE-05-010)
 
@@ -337,3 +341,13 @@ Son 53. Cada cambio, aplicado por separado, hace fallar al menos un test del mó
   - role-assignments:create: exigir otro permiso
   - role-assignments:delete: exigir otro permiso
   - Runtime: un puerto sin el adaptador 503
+
+## Mutaciones comprobadas (BE-12-002)
+
+Son 34, con las de 07-notifications. Cada cambio, aplicado por separado, hace fallar al menos un test:
+
+- **Actor y contexto** (4): siempre `user`; `self` como `platform`; evento con un contexto inválido; sin `reason`.
+- **Guard** (8): no auditar; auditar cualquier error; tragarse el error; id sin validar; un solo motivo; resolver el contexto dos veces; `DELETE /roles/{roleId}` o el reintento sin `@AuditDenied`.
+- **Reintento** (8): id sin normalizar; sin evento de éxito; registrarlo antes de reintentar; un `503` como denegación; no auditar el `409`; empresa de otro tenant; `companyId` siempre `null`; motivos de ámbito cambiados.
+- **Preferencias** (6): todas las combinaciones en vez de las que cambian; evento sin cambios; otro tipo de cambio; campo sin canal; crítico sin auditar; `resourceId` en plataforma.
+- **`changes` de roles** (8): `added` como `removed`; sin `removed`; los de un rol ajeno; comparar datos fuera de tipo; `name` o `description` sin comparar; `unset` o `set` como `updated`.

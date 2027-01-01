@@ -41,8 +41,14 @@ describe('recordRoleAudit (BE-12-001-FIX)', () => {
     return sink.record.mock.calls.map(([event]: [NewAuditEvent]) => event);
   }
 
-  it.each<[string, AuthorizationContext, string | null]>([
-    ['tenant', CONTEXT, 'tenant-a'],
+  it.each<[string, AuthorizationContext, string, string | null]>([
+    ['tenant', CONTEXT, 'user', 'tenant-a'],
+    [
+      'self',
+      { ...CONTEXT, scope: 'self', tenantId: 'tenant-a' },
+      'user',
+      'tenant-a',
+    ],
     [
       'plataforma',
       {
@@ -51,15 +57,16 @@ describe('recordRoleAudit (BE-12-001-FIX)', () => {
         tenantId: null,
         companyAccess: { kind: 'unrestricted' },
       },
+      'platform',
       null,
     ],
   ])(
     'contexto de %s: registra el evento sin avisos',
-    (_label, context, tenantId) => {
+    (_label, context, type, tenantId) => {
       expect(record(context)).toEqual([
         {
           ...ATTEMPT,
-          actor: { type: 'user', id: 'usuario-a' },
+          actor: { type, id: 'usuario-a' },
           tenantId,
           requestId: 'req-1',
           outcome: 'succeeded',

@@ -21,6 +21,7 @@ import {
 } from '@nestjs/swagger';
 import { CurrentAuthorization, RequirePermissions } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
+import { AuditDenied } from '../audited-permissions.guard';
 import { ResourceIdPipe } from '../resource-id.pipe';
 import { AssignRoleUseCase } from './assign-role.use-case';
 import { ListRoleAssignmentsUseCase } from './list-role-assignments.use-case';
@@ -74,6 +75,7 @@ export class RoleAssignmentsController {
 
   @Post()
   @RequirePermissions('role-assignments:create')
+  @AuditDenied('role-assignment.create', 'role-assignment')
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Asignar un rol a una membresía',
@@ -114,6 +116,11 @@ export class RoleAssignmentsController {
 
   @Delete(':membershipId/:roleId')
   @RequirePermissions('role-assignments:delete')
+  @AuditDenied(
+    'role-assignment.delete',
+    'role-assignment',
+    ({ membershipId, roleId }) => `${membershipId}/${roleId}`,
+  )
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({

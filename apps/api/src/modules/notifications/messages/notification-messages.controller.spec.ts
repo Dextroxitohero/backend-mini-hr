@@ -4,7 +4,9 @@ import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { OperationObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
+import { AuditSink, LogAuditSink } from '@app/audit';
 import { AUTHORIZATION_CONTEXT_PROVIDER } from '@app/authz';
+import type { AuthorizationContext } from '@app/authz';
 import {
   EmailJobQueue,
   MessageRepository,
@@ -22,6 +24,7 @@ import { buildOpenApiDocument } from '../../../openapi';
 import { RbacModule } from '../../rbac';
 import { NotificationsModule } from '../notifications.module';
 import { NOTIFICATIONS_PERMISSIONS } from '../notifications.permissions';
+import { RetryMessageUseCase } from './retry-message.use-case';
 
 const silentLogger: LoggerService = {
   log: () => undefined,
@@ -182,6 +185,8 @@ const keepJob = (
     ...overrides,
   });
 
+const record = jest.fn<Promise<void>, unknown[]>();
+
 /** `null`: sin sesión. */
 let context: unknown;
 const actor = (overrides: object = {}) => ({
@@ -213,7 +218,9 @@ async function start({ persistence }: { persistence: boolean }) {
       .overrideProvider(EmailJobQueue)
       .useValue(queue)
       .overrideProvider(NotificationPreferenceRepository)
-      .useValue({ findByUser: findPreferences });
+      .useValue({ findByUser: findPreferences })
+      .overrideProvider(AuditSink)
+      .useValue({ record });
   }
   const app = (
     await builder.compile()
@@ -270,6 +277,7 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
       pending.add(idempotencyKey);
       return Promise.resolve();
     });
+    record.mockReset().mockResolvedValue(undefined);
     findPreferences.mockReset().mockResolvedValue([]);
     context = actor();
   });
@@ -704,6 +712,176 @@ describe('/notifications/messages (contracts/API.md §12)', () => {
           description: 'Reintentar notificaciones fallidas',
         },
       ]);
+    });
+  });
+
+  describe('auditoría del reintento (BE-12-002)', () => {
+    const REQUEST_ID = 'req-1';
+    const headers = { 'x-request-id': REQUEST_ID };
+    /** Un solo evento, exacto: sin destino, motivo del fallo ni claves. */
+    const audited = (event: object) => [
+      [
+        {
+          actor: { type: 'user', id: 'usuario-a' },
+          action: 'notification-message.retry',
+          resourceType: 'notification-message',
+          resourceId: id(1),
+          tenantId: 'tenant-a',
+          companyId: null,
+          requestId: REQUEST_ID,
+          outcome: 'denied',
+          ...event,
+        },
+      ],
+    ];
+    const seed = (overrides: Partial<NotificationMessageRecord> = {}) => {
+      const row = failedMessage(1, overrides);
+      store.rows = [row];
+      keepJob(row);
+    };
+
+    it.each([null, 'empresa-1'])(
+      'reintentado, de la empresa %s: succeeded',
+      async (companyId) => {
+        seed({ companyId });
+        expect((await api.retry(id(1), { headers })).status).toBe(202);
+        expect(record.mock.calls).toEqual(
+          audited({ companyId, outcome: 'succeeded' }),
+        );
+      },
+    );
+
+    it('no reintentable: por su estado, sin datos o desactivado por el usuario', async () => {
+      const denied = audited({
+        companyId: 'empresa-1',
+        reason: 'not_retryable',
+      });
+      const attempt = async () => {
+        record.mockClear();
+        expect(await api.retry(id(1), { headers })).toMatchObject(CONFLICT);
+        expect(record.mock.calls).toEqual(denied);
+      };
+      seed({ companyId: 'empresa-1', status: 'sent', retryable: false });
+      await attempt();
+      seed({ companyId: 'empresa-1' });
+      jobs.clear();
+      await attempt();
+      seed({ companyId: 'empresa-1' });
+      findPreferences.mockResolvedValue([
+        {
+          tenantId: 'tenant-a',
+          userId: 'usuario-b',
+          eventType: 'welcome',
+          channel: 'email',
+          allowed: false,
+        },
+      ]);
+      await attempt();
+    });
+
+    it('de otra empresa: 404 y company_not_held', async () => {
+      seed({ companyId: 'empresa-2' });
+      context = restricted('empresa-1');
+      expect(await api.retry(id(1), { headers })).toMatchObject(NOT_FOUND);
+      expect(record.mock.calls).toEqual(
+        audited({ companyId: 'empresa-2', reason: 'company_not_held' }),
+      );
+    });
+
+    it('de otro tenant, si el adaptador no filtra: out_of_scope, sin su empresa', async () => {
+      store.leaky = true;
+      seed({ tenantId: 'tenant-b', companyId: 'empresa-b' });
+      expect(await api.retry(id(1), { headers })).toMatchObject(NOT_FOUND);
+      expect(record.mock.calls).toEqual(audited({ reason: 'out_of_scope' }));
+    });
+
+    it.each<[string, () => object, object]>([
+      [
+        'sin el permiso',
+        () => actor({ permissions: ['notifications:read'] }),
+        { reason: 'permission_missing' },
+      ],
+      [
+        'en un contexto self',
+        () => actor({ scope: 'self' }),
+        { reason: 'actor_scope_not_allowed' },
+      ],
+      [
+        'en plataforma',
+        () => actor({ scope: 'platform', tenantId: null }),
+        {
+          actor: { type: 'platform', id: 'usuario-a' },
+          tenantId: null,
+          reason: 'actor_scope_not_allowed',
+        },
+      ],
+    ])('403 %s', async (_name, who, event) => {
+      seed();
+      context = who();
+      expect(await api.retry(id(1), { headers })).toMatchObject(FORBIDDEN);
+      expect(record.mock.calls).toEqual(audited(event));
+      // No se lee el mensaje: el evento no dice si existe.
+      expect(store.tenants).toEqual([]);
+    });
+
+    it('403: el id de la ruta se registra como se guarda, o null si no puede ser uno', async () => {
+      const upper = 'ABCDEF00-9DC0-41D1-9245-5FFDCE74FAD2';
+      context = actor({ permissions: [] });
+      await api.retry(upper);
+      await api.retry('persona@empresa.example');
+      expect(
+        record.mock.calls.map(
+          ([event]) => (event as { resourceId: unknown }).resourceId,
+        ),
+      ).toEqual([upper.toLowerCase(), null]);
+    });
+
+    it('no hay evento si no existe, sin sesión, si falla la cola, con un contexto inválido ni al leer', async () => {
+      expect(await api.retry(id(9))).toMatchObject(NOT_FOUND);
+      seed();
+      enqueue.mockRejectedValueOnce(new Error('caída'));
+      expect((await api.retry(id(1))).status).toBe(503);
+      await api.get(id(1));
+      await api.list();
+      context = restricted();
+      expect(await api.retry(id(1))).toMatchObject(FORBIDDEN);
+      context = actor({ permissions: [] });
+      expect(await api.get(id(1))).toMatchObject(FORBIDDEN);
+      context = null;
+      expect((await api.retry(id(1))).status).toBe(401);
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('un fallo de la auditoría no cambia la respuesta', async () => {
+      record.mockRejectedValue(new Error('sink caído'));
+      seed();
+      expect((await api.retry(id(1))).status).toBe(202);
+      expect(await api.retry(id(1))).toMatchObject(CONFLICT);
+      context = actor({ permissions: [] });
+      expect(await api.retry(id(1))).toMatchObject(FORBIDDEN);
+      expect(record).toHaveBeenCalledTimes(3);
+    });
+
+    it('el caso de uso comprueba y audita el permiso aunque la ruta no lo haga', async () => {
+      seed();
+      const denied = actor({ permissions: [] }) as AuthorizationContext;
+      await expect(
+        api.app
+          .get(RetryMessageUseCase, { strict: false })
+          .execute(denied, id(1)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'permission_missing' }),
+      );
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+
+    it('en runtime solo se escribe en el log', () => {
+      expect(
+        runtime.app
+          .select(NotificationsModule)
+          .get(AuditSink, { strict: true }),
+      ).toBeInstanceOf(LogAuditSink);
     });
   });
 

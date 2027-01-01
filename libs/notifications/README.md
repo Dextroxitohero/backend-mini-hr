@@ -344,7 +344,7 @@ if (await policy.isDeliveryAllowed(tenantId, userId, 'welcome', 'email')) {
 - En los demás, sin registro se permite. Si la lectura falla, el error se propaga: quien encola no debe enviar.
 - `tenantId` y `userId` salen del contexto del servidor, nunca de la petición.
 
-El adaptador de `NotificationPreferenceRepository` debe filtrar por tenant y usuario, y `save` debe guardar todas las combinaciones indicadas o ninguna.
+El adaptador de `NotificationPreferenceRepository` debe filtrar por tenant y usuario, y `save` debe guardar todas las combinaciones indicadas o ninguna. Devuelve lo guardado antes y después (`SavedPreferences`), leído en la misma transacción: con eso se audita solo lo que cambió, también con dos escrituras simultáneas.
 
 ## Mutaciones
 

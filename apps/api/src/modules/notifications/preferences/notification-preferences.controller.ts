@@ -107,8 +107,9 @@ export class NotificationPreferencesController {
     @CurrentAuthorization() context: AuthorizationContext,
     @Body() body: unknown,
   ): Promise<PreferencesResponse> {
-    const owner = preferenceOwnerOf(context);
+    // Antes de validar el cuerpo: en plataforma responde 403, no 400.
+    this.updatePreferences.assertOwner(context);
     const settings = parsePreferences(body);
-    return { items: await this.updatePreferences.execute(owner, settings) };
+    return { items: await this.updatePreferences.execute(context, settings) };
   }
 }

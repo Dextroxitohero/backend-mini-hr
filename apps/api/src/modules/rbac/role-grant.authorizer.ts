@@ -17,6 +17,7 @@ import {
   checkRoleNotInUse,
   checkRolePermissionsChange,
   checkRoleRevocation,
+  permissionChanges,
 } from './domain/role-grant.policy';
 import type {
   GrantDenial,
@@ -97,15 +98,19 @@ export class RoleGrantAuthorizer {
     role: GrantableRole,
     next: readonly string[],
   ): void {
-    this.enforce(
-      actor,
-      checkRolePermissionsChange(actor, role, next, this.catalog),
-      {
-        action: 'role.permissions.update',
-        resourceType: 'role',
-        resourceId: role.id,
-      },
-    );
+    const denial = checkRolePermissionsChange(actor, role, next, this.catalog);
+    // Comparar con un rol fuera del alcance diría algo de sus permisos, y unos
+    // datos fuera de tipo no se pueden comparar.
+    const comparable =
+      denial?.reason !== 'out_of_scope' && denial?.reason !== 'invalid_input';
+    this.enforce(actor, denial, {
+      action: 'role.permissions.update',
+      resourceType: 'role',
+      resourceId: role.id,
+      ...(comparable && {
+        changes: permissionChanges(role.permissionKeys, next),
+      }),
+    });
   }
 
   /**

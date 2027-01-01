@@ -21,6 +21,7 @@ import {
 } from '@nestjs/swagger';
 import { CurrentAuthorization, RequirePermissions } from '@app/authz';
 import type { AuthorizationContext } from '@app/authz';
+import { AuditDenied } from '../audited-permissions.guard';
 import { ResourceIdPipe } from '../resource-id.pipe';
 import { ChangeRolePermissionsUseCase } from './change-role-permissions.use-case';
 import { CreateRoleUseCase } from './create-role.use-case';
@@ -52,6 +53,8 @@ const READ_PERMISSIONS = {
   tenant: 'roles:read',
   platform: 'platform-roles:read',
 } as const;
+
+const roleIdOf = ({ roleId }: Readonly<Record<string, string>>) => roleId;
 
 const NAME_SCHEMA = {
   type: 'string',
@@ -146,6 +149,7 @@ export class RolesController {
 
   @Post()
   @RequirePermissions('roles:create')
+  @AuditDenied('role.create', 'role')
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Crear un rol personalizado',
@@ -182,6 +186,7 @@ export class RolesController {
 
   @Patch(':roleId')
   @RequirePermissions('roles:update')
+  @AuditDenied('role.update', 'role', roleIdOf)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Cambiar el nombre o la descripción de un rol personalizado',
@@ -210,6 +215,7 @@ export class RolesController {
 
   @Put(':roleId/permissions')
   @RequirePermissions('roles:update')
+  @AuditDenied('role.permissions.update', 'role', roleIdOf)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     summary: 'Sustituir los permisos de un rol personalizado',
@@ -250,6 +256,7 @@ export class RolesController {
 
   @Delete(':roleId')
   @RequirePermissions('roles:delete')
+  @AuditDenied('role.delete', 'role', roleIdOf)
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({

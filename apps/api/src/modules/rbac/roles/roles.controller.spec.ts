@@ -374,6 +374,7 @@ describe('/api/v1/roles (BE-05-005)', () => {
           action: 'role.update',
           resourceId: 'r-1',
           outcome: 'succeeded',
+          changes: [{ field: 'name', change: 'updated' }],
         }),
       );
 
@@ -381,6 +382,37 @@ describe('/api/v1/roles (BE-05-005)', () => {
       expect(cleared.body).toMatchObject({ name: 'Nuevo' });
       expect(cleared.body).not.toHaveProperty('description');
     });
+
+    it.each<[string | null, object, [field: string, change: string][]]>([
+      ['Antes', { description: 'Después' }, [['description', 'updated']]],
+      ['Antes', { description: null }, [['description', 'unset']]],
+      [null, { description: 'Después' }, [['description', 'set']]],
+      [
+        null,
+        { name: 'Nuevo', description: 'Después' },
+        [
+          ['name', 'updated'],
+          ['description', 'set'],
+        ],
+      ],
+      // Repite lo que ya tenía: se guarda, pero ningún campo cambia.
+      ['Antes', { name: 'Actual', description: 'Antes' }, []],
+      [null, { description: null }, []],
+    ])(
+      'con la descripción %j, PATCH %j audita %j, sin valores (BE-12-002)',
+      async (description, body, changes) => {
+        store.roles = [role('r-1', { name: 'Actual', description })];
+        expect((await call('PATCH', '/r-1', body)).status).toBe(200);
+        expect(record.mock.calls).toEqual(
+          audited({
+            action: 'role.update',
+            resourceId: 'r-1',
+            outcome: 'succeeded',
+            changes: changes.map(([field, change]) => ({ field, change })),
+          }),
+        );
+      },
+    );
 
     it('un PATCH vacío no guarda ni audita nada', async () => {
       store.roles = [role('r-1')];
