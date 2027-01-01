@@ -254,7 +254,12 @@ describe('redact', () => {
     expect(redact({ req: { rawHeaders } })).toEqual({
       req: { rawHeaders: clean },
     });
-    for (const key of ['headers', 'raw_headers', 'responseHeaders']) {
+    for (const key of [
+      'headers',
+      'raw_headers',
+      'responseHeaders',
+      'rawTrailers',
+    ]) {
       expect(redact({ [key]: rawHeaders })).toEqual({ [key]: clean });
     }
     expect(rawHeaders[3]).toBe('ApiKey abc9');

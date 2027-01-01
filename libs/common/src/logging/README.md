@@ -15,7 +15,8 @@
   - `password=x`, `pwd=x`, `secret=x`, `token=x` y similares, con `=` o `:`, con prefijo o sufijo (`REDIS_PASSWORD`) y dentro de JSON. También claves compuestas con `=` o entre comillas (`password.value=x`, `password[a][b]=x`, `user[password]=x`, con cualquier número de tramos) y codificadas en URL (`contrase%C3%B1a=x`, `CONTRASE%C3%91A=x`, `password%5B%5D=x`). `authorization_code=x`, también.
   - Cualquier clave entre comillas que sea sensible como clave de objeto (la misma lista: `"pin"`, `"userPin"`, `"otp"`, `"curp"`, `"signature"`, `"clave"`...), con un valor JSON detrás (`"pin":"1234"`, `\"nip\":1234`). **Decisión del Spec Owner (L-5 de FIX2 y L-2 de FIX3):** entre comillas la clave es inequívoca; en una frase (`pin: x`), no.
   - `pin` y `nip` sin comillas solo en la forma de `util.inspect`: tras `{` o `,` y con un valor entre comillas o numérico (`{ pin: '1234' }`).
-  - `Cookie: a=x; b=y` y `Set-Cookie` con todos sus pares y atributos, y `cookie=x`. El valor acaba antes de otra cabecera (`; host: h`) y de una clave sensible cuyo valor sigue más allá (`cookie: a=1; authorization: ApiKey x`), que se redacta aparte. Lo mismo vale para `Authorization`.
+  - `Cookie: a=x; b=y` y `Set-Cookie` con todos sus pares y atributos, y `cookie=x`. El valor acaba antes de otra cabecera (`; host: h`) y de una clave sensible que siga a un `;` o una `,` (`cookie: a=1; authorization: ApiKey x`), que se redacta aparte.
+  - Una clave dentro de otro valor no lo recorta: se redactan el valor entero y el de esa clave. `password=Secret1: no vale` sale como `password=[REDACTED] [REDACTED] vale`, porque `Secret1` puede ser parte de la contraseña. **Principio del Spec Owner:** ante la duda se redacta de más.
   - En un arreglo de cabeceras en texto, el valor entre comillas que sigue al nombre de una con credencial: `'authorization', 'x'`.
   - Un objeto o arreglo bajo una de esas claves se redacta hasta su cierre real, contando niveles y saltando los textos; si no se cierra, hasta el final. Cuenta lo que `util.inspect` antepone (`Foo {…}`, `Map(1) {…}`, `[Object: null prototype] {…}`, `<ref *1> {…}`, `<Buffer …>`) y los textos que parte en varias líneas con `+`.
   - `Authorization: x`, `Authorization: <esquema> x` y todos sus parámetros (`Digest`, `AWS4-HMAC-SHA256` con `SignedHeaders=a;b`), también codificados. Fuera de esa cabecera, `Signature=x`, `X-Amz-Signature=x` y `X-Amz-Signature: x`. De `Bearer` y `Basic` se conserva el nombre del esquema.
@@ -45,16 +46,17 @@ El texto se recorta después de redactar: al revés, un token partido dejaría d
 
 ## Qué no cubre
 
-- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x`, `pin: x` o `nip: x` en un mensaje (`clave` también nombra permisos y catálogos). Con la forma de `util.inspect` y sin comillas solo se cubren `pin` y `nip`: `{ otp: '1' }` o `{ curp: 'x' }` se registran.
+- Datos sensibles sin forma reconocible bajo una clave neutra o en un texto libre: una CURP suelta, `clave: x`, `pin: x` o `nip: x` en un mensaje (`clave` también nombra permisos y catálogos). Con la forma de `util.inspect` y sin comillas solo se cubren `pin` y `nip`: `{ otp: '1' }` o `{ curp: 'x' }` se registran. Esa forma también aparece en frases: de `datos, pin: 1234` se redacta el número.
 - Un `Error` bajo una clave sensible en una salida de `util.inspect` (`secret: Error: x`): solo se redacta el nombre de la clase. Tampoco las propiedades añadidas a un `new String(x)` ni lo que escribe un `inspect.custom` con espacios.
 - Un tramo de clave con espacios, puntos o letras acentuadas entre corchetes (`password[a b]=x`, `password[a.b]=x`, `password[ñ]=x`).
 - Cookies mal formadas: con espacios junto al `=` (`Cookie: a = x`) o con JSON sin codificar (`Cookie: c={"k":"x"}`).
+- Pares de una cookie detrás de otra cabecera: en `cookie: a=1; host: h; b=x` queda `x`.
 - Cabeceras como objetos `{"name":"authorization","value":"x"}`: el nombre y el valor son campos distintos.
-- `password:` con el valor en la línea siguiente, y claves compuestas sin comillas con `:` (`password.value: x`): se confunden con `token.service.js:12`.
+- Un valor en la línea siguiente a su clave, también entre comillas (`"otp":` y debajo `"1"`; `JSON.stringify` no lo escribe así), y claves compuestas sin comillas con `:` (`password.value: x`): se confunden con `token.service.js:12`.
 - Valores sin comillas en un texto: llegan hasta el primer espacio, comilla, `&`, `,` o `;`. En `password=a,b` queda `b`.
 - URL HTTP cuya clave parece un puerto y sigue con `/`, `?` o `#` (`http://u:1234/x@h`): es indistinguible de `host:puerto/ruta`. Tampoco una URL entera codificada (`redis%3A%2F%2F…`).
 - `@app/queue` conserva su propio redactor (`sanitizeError`), que examina 4096 caracteres; este recorre el texto completo, por lo que no comparten expresiones.
-- Ante la duda se redacta de más: en `bearer ausente` se pierde la segunda palabra, en `invalid token: expired` el motivo, en `Authorization: x rechazada` la palabra que sigue al valor, en `token: caducado { a: 1 }` el objeto (parece una clase de `util.inspect`), en `Cookie: x, status=401` el par, en `["cookie","accept"]` el segundo nombre, y en una URL con credenciales y otra `@` más adelante, todo hasta la última.
+- Ante la duda se redacta de más: en `bearer ausente` se pierde la segunda palabra, en `invalid token: expired` y en `password=x_secret: inválida` el motivo, en `Authorization: x rechazada` la palabra que sigue al valor, en `token: caducado { a: 1 }` el objeto (parece una clase de `util.inspect`), en `Cookie: x, status=401` el par, en `["cookie","accept"]` el segundo nombre, y en una URL con credenciales y otra `@` más adelante, todo hasta la última.
 
 ## Mutaciones
 
@@ -106,3 +108,14 @@ La ronda 2 de BE-12-008-FIX3 añade 45, que también mueren, y repite 13 de las 
 | `{ pin: '1' }` | quitar `pin` o `nip`; sin exigir `{` o `,`, o solo uno de ellos; cualquier valor; sin números, negativos, textos, acentos graves o comillas escapadas |
 | Claves entre comillas | sin la regla; cualquier clave; solo `nip` y `pin`; sin exigir un valor JSON, o solo textos; `%22`; `X-Amz-Signature:`; quitar `signature`, `session` o `clave` de la lista |
 | Vivas en el QA de la ronda 1 | `session` en las cabeceras `x-*`; `svix-*` en un arreglo; comilla en `signature="x"` |
+
+La ronda 3 cambia el corte por la unión de los valores (`redactKeyValues`). Añade 29, que también mueren, y repite 11 de las anteriores. Las del corte de la ronda 2 ya no aplican.
+
+| Grupo | Mutaciones |
+|---|---|
+| Unión de valores | cortar una cookie en cualquier clave, nunca o sobre lo ya cubierto; no crecer con una clave interior; no redactar el valor exterior; saltar siempre, dentro de otro valor o nunca lo que va entre comillas; marca repetida; presupuesto de solapes sin efecto o a cero |
+| Formas sueltas | acentos graves; comilla sin cerrar; lista codificada de un parámetro; `Bearer%5B` y `Signature=` antes de lo que les toca; cada ajuste ante el `usuario:clave@` de una URL |
+| Cookie | no reanudarla, o reanudarla tras `:`; otra cabecera que no corta |
+| Listas y límites | claves entre comillas de 20 o 101 caracteres; sin `trailers`; sin lo pegado a un objeto |
+
+El corpus «no muestra nada que ya se redactaba» fija las formas que encontró un fuzz contra la versión de BE-12-008-FIX2.

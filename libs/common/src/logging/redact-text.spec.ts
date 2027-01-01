@@ -537,16 +537,13 @@ describe('redactText', () => {
       ['cookie: a=1; authorization: ApiKey 9', 'cookie: R; authorization: R'],
       ['cookie=a=1; authorization=ApiKey 9', 'cookie=R; authorization=R'],
       ['cookie: none; password: 9', 'cookie: R; password: R'],
-      [
-        'falta cookie: Authorization: ApiKey 9',
-        'falta cookie: Authorization: R',
-      ],
-      ['cookies: token: 9', 'cookies: token: R'],
+      ['falta cookie: Authorization: ApiKey 9', 'falta cookie: R R'],
+      ['cookies: token: 9', 'cookies: R R'],
       ['cookie: a=1;authorization:ApiKey 9', 'cookie: R;authorization:R'],
       ['cookie: a=1, authorization: ApiKey 9', 'cookie: R, authorization: R'],
       ['cookie: a=1, authorization=ApiKey 9', 'cookie: R, authorization=R'],
       ['cookie: a=1\nauthorization: ApiKey 9', 'cookie: R\nauthorization: R'],
-      ['cookie: a=password: 9 x', 'cookie: Rpassword: R x'],
+      ['cookie: a=password: 9 x', 'cookie: R R x'],
       ['cookie: a=1; secret: "9 9"; n', 'cookie: R; secret: "R"; n'],
       ['cookie: a=1; secret={"v":"9"} x', 'cookie: R; secret=R x'],
       [
@@ -591,29 +588,26 @@ describe('redactText', () => {
       ['cookie: a=1;secret%3A{"v":"9"}; visto', 'cookie: R;secret%3AR; visto'],
       // Una clave que acaba dentro de la cookie no la corta.
       ['cookie: a=1; csrf_token=9; b=9 x', 'cookie: R x'],
-      ['cookie: cookie: 9 x', 'cookie: cookie: R x'],
+      ['cookie: cookie: 9 x', 'cookie: R R x'],
       ['cookie:a;cookie:b;authorization=ApiKey 9', 'cookie:R;authorization=R'],
-      ['cookie=cookie=x-api-key: 9', 'cookie=Rapi-key: R'],
+      ['cookie=cookie=x-api-key: 9', 'cookie=R R'],
       ['cookie: a; cookie={"v":"9"} x', 'cookie: R; cookie=R x'],
-      // Lo pegado a la clave puede ser parte del secreto.
+      // r3, H-2: una clave pegada a un valor puede ser parte del secreto.
       ['authorization: 9token: 9', 'authorization: R'],
       ['authorization=9token: ;', 'authorization=R ;'],
-      ['cookie: {a: 1}token: 9', 'cookie: Rtoken: R'],
+      ['cookie: {a: 1}token: 9', 'cookie: R R'],
       ['token={a: 1}; secret=b', 'token=R; secret=R'],
-      ['token=secret: 9', 'token=secret: R'],
-      ['authorization: ApiKey 9token: 9', 'authorization: Rtoken: R'],
-      ['authorization=token: token: 9', 'authorization=Rtoken: R'],
+      ['token=secret: 9', 'token=R R'],
+      ['authorization: ApiKey 9token: 9', 'authorization: R R'],
+      ['authorization=token: token: 9', 'authorization=R R'],
       ['authorization: 9%20a=falta 9 x', 'authorization: R x'],
       ['authorization: Digest a=1, b=c;nonce="9 9" x', 'authorization: R x'],
       // Tampoco la absorbe Authorization.
       [
         'authorization: Token a=1; x-authorization=ApiKey 9',
-        'authorization: R; x-authorization=R',
+        'authorization: R',
       ],
-      [
-        'authorization: Token a=1; secret={"v":"9"} x',
-        'authorization: R; secret=R x',
-      ],
+      ['authorization: Token a=1; secret={"v":"9"} x', 'authorization: R x'],
     ].map(([input, expected]) => [
       input,
       input,
@@ -693,6 +687,106 @@ describe('redactText', () => {
   ])('redacta solo el fragmento: %s', (_name, input, expected) => {
     expect(redactText(input)).toBe(expected);
     expect(redactText(expected)).toBe(expected);
+  });
+
+  // FIX3 r3: textos en los que una versión de FIX3 mostraba más que la de FIX2
+  // (54bfdda). Cada S0, S1... es un secreto que aquella redactaba.
+  it.each([
+    // H-2: el secreto contiene una palabra sensible.
+    'login failed: password=S0ecret123: invalid credentials',
+    'password=Secret123S0: invalid credentials',
+    'password=MyPasswordS0: invalid credentials',
+    'token=secret_S0: unauthorized',
+    'x-api-key: secret_S0: unauthorized',
+    'Authorization: ApiKey secret_S0: unauthorized',
+    '/a?token=secret_S0: 401 Unauthorized',
+    'password=ContraseñaS0: access denied',
+    'password=S0token= x',
+    'secret: S0password = x',
+    'token=S0secret" x',
+    'pwd=S0-token-S1: "no vale"',
+    'password=S0cookie: x',
+    'password=S0authorization: a b',
+    'authorization=S0secret_S1: x',
+    // H-1: una cookie absorbía la clave siguiente.
+    'cookie: a=1; authorization: ApiKey S0',
+    'cookie=a=1; authorization=ApiKey S0',
+    'cookie: none; password: S0',
+    'falta cookie: Authorization: ApiKey S0',
+    'cookies: token: S0',
+    'cookie: { pin: 1 }secret="S0"',
+    'cookie=cookie=x-api-key: S0',
+    'cookie: "token":S0',
+    'cookie: \\"token\\":S0',
+    'cookie="a} token":"S0. ',
+    "cookie='a authorization=' S0} ",
+    // r2, L-1: la cookie se reanudaba en una comilla escapada.
+    'cookie: a=1; authorization=ApiKey S0; \\"password\\":\\"S1\\"',
+    // Claves encadenadas, y el secreto pegado a la siguiente.
+    'token=authorization=authorization: secret={"v":"S0"}',
+    'token: authorization=authorization: Cookie=password={"v":"S0"}',
+    'password=authorization=x-api-key: token: S0',
+    'authorization=authorization: token: token: S0',
+    'authorization: authorization: %3B%20csrf_token="S0"',
+    'secret=authorization=token=authorization=token: authorization: S0',
+    'Authorization: a b=S0',
+    'Authorization: a b=S0, S1csrf_token= x',
+    'Authorization: Token token=,S0secret= ',
+    'authorization=ApiKey S0Path=/, S1csrf_token= ',
+    'authorization=S0%20token=falta S1',
+    'authorization: S0%20b=S1 b=S2',
+    'authorization: S0token:  ',
+    'authorization=b=S0cookie: ',
+    // Una clave nueva no se lleva la @ de una URL.
+    'redis://u:S0cookie=@h',
+    'redis://u:S0cookie=a@h x',
+    'redis://u:S0signature=a@h x',
+    'redis://a:b@h redis://u:S0cookie=a@h x',
+    'https://u:S0@h/?cookie=S1&token=a@b',
+    'cookie=redis://u:&S0@h x',
+    'redis://u:user[password]=@hS0',
+    'Basic %5Bsecret=S0',
+    'Bearer %5B"password":S0',
+    'Bearer%5Btoken: S0',
+    'Bearer%5BBearer S0',
+    'authorization=`S0` S1',
+    'Authorization: Token a=";Signature=: S0',
+    'Authorization: Token a="S0=,a=1\'S1',
+    'svix-id: Authorization: Token redis://u:;S0@h',
+    'cookie=a; token="b, S0token="token: ',
+    'password=token="a secret=" S0',
+    'token=`a`S0',
+    'redis://u:cookie=token=x@hS0',
+    'authorization: ``S0 S1',
+    'Basic Basic token=S0',
+  ])('no muestra nada que ya se redactaba: %s', (text) => {
+    expect(redactText(text)).not.toMatch(/S\d/);
+  });
+
+  it('un tramo redactado dentro de otro no repite la marca', () => {
+    expect(redactText('token=secret={"v":"x"} y')).toBe(`token=${REDACTED} y`);
+    expect(redactText('password=aSecret1: no vale')).toBe(
+      `password=${REDACTED} ${REDACTED} vale`,
+    );
+  });
+
+  it('una clave dentro de un texto entre comillas no se lleva lo que sigue', () => {
+    expect(redactText('{"secret":"mal token:","n":"visto"}')).toBe(
+      `{"secret":"${REDACTED}","n":"visto"}`,
+    );
+  });
+
+  it('si los valores se solapan demasiado, redacta el resto', () => {
+    const text = `visto cookie:${'a;cookie:'.repeat(5_000)}x fin`;
+    expect(redactText(text)).toBe(
+      `visto cookie:${REDACTED};cookie:${REDACTED}`,
+    );
+  });
+
+  it('una clave entre comillas puede medir 100 caracteres, no más', () => {
+    const key = `${'a'.repeat(96)}_otp`;
+    expect(redactText(`"${key}":"x"`)).toBe(`"${key}":"${REDACTED}"`);
+    expect(redactText(`"a${key}":"x"`)).toBe(`"a${key}":"x"`);
   });
 
   it('redacta el valor que sigue a «bearer token»', () => {
@@ -958,6 +1052,21 @@ describe('redactText', () => {
     ['%22a repetido', fill('%22a')],
     ['%22 repetido', fill('%22')],
     ['"otp":{ repetido', fill('"otp":{')],
+    ['password=Secret: repetido', fill('password=Secret: ')],
+    ['password=Secret: sin espacios', fill('password=Secret:')],
+    ['authorization= y listas', fill('authorization=a%20b=c,d=e;')],
+    ['cookie: con objetos y claves', `cookie: {${fill('token:{a:1},')}`],
+    ['cookie: con objetos anidados', `cookie: ${fill('{token:')}`],
+    ['cookie: entre comillas con claves', `cookie: "${fill('token=a ')}"`],
+    ['cookie: y comillas de otra clave', `cookie: "${fill("token='a ")}"`],
+    ['cookie: ; y comillas escapadas', `cookie: a;token=b${fill('; \\"')}`],
+    ['URL con cookie=', fill('://u:cookie=a@h ')],
+    ['URL con muchas cookie=', `://u:${fill('cookie=')}@h`],
+    ['Foo {token= repetido', fill('Foo {token=')],
+    ['{pin:1 repetido', fill('{pin:1 ')],
+    ['token=<Buffer repetido', fill('token=<Buffer ')],
+    ['token=` repetido', fill('token=`a ')],
+    ['basic repetido con %5B', fill('basic%5B')],
     ['signature= repetido', fill('signature=')],
     ['signature y barras', `signature=${fill('\\')}`],
     ["'x- repetido", fill("'x-")],
