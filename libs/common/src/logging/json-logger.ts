@@ -1,7 +1,6 @@
 import type { LoggerService, LogLevel } from '@nestjs/common';
 import { RequestContext } from '../http/request-context';
-import { redact } from './redact';
-import { redactText } from './redact-text';
+import { LineBudget, redact } from './redact';
 
 export type { LogLevel };
 
@@ -45,6 +44,7 @@ function defaultWrite(line: string, level: LogLevel): void {
  * `tenantId` (si el contexto lo define, p. ej. en jobs) y `msg`.
  * Los objetos se registran con claves sensibles redactadas, y todos los textos
  * (mensaje, stack, contexto) sin credenciales y con longitud acotada.
+ * La línea completa no pasa de `MAX_LINE_BYTES`.
  */
 export class JsonLogger implements LoggerService {
   private levels: Set<LogLevel>;
@@ -97,55 +97,70 @@ export class JsonLogger implements LoggerService {
     // explícito antes del contexto: no es un parámetro extra.
     if (isErrorLevel && rest.length === 1 && rest[0] === undefined) rest.pop();
 
-    const entry: Record<string, unknown> = {
+    const base = {
       time: this.now().toISOString(),
       level: OUTPUT_LEVEL[level],
       service: this.options.service,
     };
-    const line = stringifyEntry(entry, () => {
-      if (context) entry.context = redactText(context);
+    const line = stringifyEntry(base, () => {
+      const budget = new LineBudget();
+      const own: Record<string, unknown> = { ...base };
+      if (context) own.context = redact(context, budget);
       const ctx = RequestContext.current();
-      if (ctx?.requestId) entry.requestId = redactText(ctx.requestId);
+      if (ctx?.requestId) own.requestId = redact(ctx.requestId, budget);
       // Solo si el contexto lo define (jobs del Worker): `null` = sin tenant.
-      if (ctx && ctx.tenantId !== undefined) entry.tenantId = ctx.tenantId;
-      addMessage(entry, message);
-      if (stack) entry.stack = redactText(stack);
-      if (rest.length > 0) entry.extra = redact(rest);
+      if (ctx && ctx.tenantId !== undefined) {
+        own.tenantId = redact(ctx.tenantId, budget);
+      }
+      // El stack se calcula antes que el mensaje, aunque se escriba después: un
+      // objeto enorme no debe dejarlo fuera de la línea.
+      const tail: Record<string, unknown> = {};
+      if (stack) tail.stack = redact(stack, budget);
+      const fields = messageFields(message, budget);
+      if (rest.length > 0) tail.extra = redact(rest, budget);
+      return mergeFields(own, fields, tail);
     });
     this.write(line, level);
   }
 }
 
-function addMessage(entry: Record<string, unknown>, message: unknown): void {
+function messageFields(message: unknown, budget: LineBudget): object {
   if (message instanceof Error) {
-    entry.msg = redactText(message.message);
-    entry.err = redact(message);
-    return;
+    return {
+      msg: redact(message.message, budget),
+      err: redact(message, budget),
+    };
   }
   const safe =
     message !== null && typeof message === 'object'
-      ? redact(message)
-      : redactText(String(message));
+      ? redact(message, budget)
+      : redact(String(message), budget);
   // Un objeto puede quedar en texto (Date, binario, `toJSON`).
-  if (typeof safe === 'object') Object.assign(entry, safe);
-  else entry.msg = safe;
+  return safe !== null && typeof safe === 'object' ? safe : { msg: safe };
 }
 
-/** Completa y serializa la línea; si algún valor lanza, la reemplaza. */
-function stringifyEntry(
-  entry: Record<string, unknown>,
-  fill: () => void,
-): string {
-  const { time, level, service } = entry;
+/**
+ * Une los campos de la línea con los del objeto registrado. Un campo del objeto
+ * que coincide con uno propio de la línea sale con `_` delante: no lo sustituye
+ * ni se pierde.
+ */
+function mergeFields(own: object, fields: object, tail: object): object {
+  const reserved = new Set([...Object.keys(own), ...Object.keys(tail)]);
+  return Object.fromEntries([
+    ...Object.entries(own),
+    ...Object.entries(fields).map(([key, value]): [string, unknown] => [
+      reserved.has(key) ? `_${key}` : key,
+      value,
+    ]),
+    ...Object.entries(tail),
+  ]);
+}
+
+/** Construye y serializa la línea; si algún valor lanza, la reemplaza. */
+function stringifyEntry(base: object, build: () => object): string {
   try {
-    fill();
-    return JSON.stringify(entry);
+    return JSON.stringify(build());
   } catch {
-    return JSON.stringify({
-      time,
-      level,
-      service,
-      msg: '[log no serializable]',
-    });
+    return JSON.stringify({ ...base, msg: '[log no serializable]' });
   }
 }

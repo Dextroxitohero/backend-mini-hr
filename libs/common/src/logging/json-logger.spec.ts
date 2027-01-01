@@ -1,6 +1,7 @@
 import { RequestContext } from '../http/request-context';
 import { JsonLogger, logLevelsFor } from './json-logger';
 import type { LogLevel } from './json-logger';
+import { MAX_LINE_BYTES } from './redact';
 
 function setup(levels?: LogLevel[]) {
   const lines: { line: string; level: LogLevel }[] = [];
@@ -226,5 +227,83 @@ describe('JsonLogger', () => {
       },
     });
     expect(parsed()[0].msg).toBe('[log no serializable]');
+  });
+
+  it('un objeto registrado no sustituye los campos propios de la línea', () => {
+    const { logger, parsed } = setup();
+    const fake = {
+      time: 't',
+      level: 'l',
+      service: 's',
+      context: 'c',
+      requestId: 'r',
+      tenantId: 'x',
+      stack: 'k',
+      extra: 'e',
+      n: 1,
+    };
+    RequestContext.run({ requestId: 'r-1', tenantId: null }, () =>
+      logger.error(fake, 'Error: x', { a: 1 }, 'Ctx'),
+    );
+    expect(parsed()[0]).toEqual({
+      time: '2026-12-17T07:00:00.000Z',
+      level: 'error',
+      service: 'gateway',
+      context: 'Ctx',
+      requestId: 'r-1',
+      tenantId: null,
+      stack: 'Error: x',
+      extra: [{ a: 1 }],
+      _time: 't',
+      _level: 'l',
+      _service: 's',
+      _context: 'c',
+      _requestId: 'r',
+      _tenantId: 'x',
+      _stack: 'k',
+      _extra: 'e',
+      n: 1,
+    });
+  });
+
+  it('un campo que la línea no lleva conserva su nombre', () => {
+    const { logger, parsed } = setup();
+    logger.log({ requestId: 'r', tenantId: 't' });
+    expect(parsed()[0]).toMatchObject({ requestId: 'r', tenantId: 't' });
+  });
+
+  describe('tamaño total de la línea', () => {
+    const square = (text: string) =>
+      Array.from({ length: 100 }, () =>
+        Object.fromEntries(
+          Array.from({ length: 100 }, (_, i) => [`k${i}`, text]),
+        ),
+      );
+
+    it.each([
+      ['textos de 8 KiB', 'a'.repeat(8_192)],
+      ['caracteres de varios bytes', 'ñ€'.repeat(1_000)],
+      ['caracteres que JSON escapa', '\u0001"'.repeat(1_000)],
+      ['textos cortos', 'abcdefgh'],
+    ])('no pasa de 256 KiB: %s', (_name, text) => {
+      const { logger, lines, parsed } = setup();
+      const big = square(text);
+      logger.error({ big, other: big }, 'Error: pila', big, 'Ctx');
+      const bytes = Buffer.byteLength(lines[0].line);
+      expect(bytes).toBeLessThanOrEqual(MAX_LINE_BYTES);
+      expect(bytes).toBeGreaterThan(MAX_LINE_BYTES * 0.75);
+      expect(lines[0].line).toMatch(/\[truncado/);
+      expect(parsed()[0]).toMatchObject({
+        level: 'error',
+        context: 'Ctx',
+        stack: 'Error: pila',
+      });
+    });
+
+    it('una línea que cabe no lleva marca', () => {
+      const { logger, lines } = setup();
+      logger.log({ list: Array.from({ length: 25 }, () => 'a'.repeat(8_192)) });
+      expect(lines[0].line).not.toContain('truncado');
+    });
   });
 });

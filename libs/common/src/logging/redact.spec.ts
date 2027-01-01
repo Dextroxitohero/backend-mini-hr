@@ -1,4 +1,10 @@
-import { MAX_ITEMS, REDACTED, isSensitiveKey, redact } from './redact';
+import {
+  LineBudget,
+  MAX_ITEMS,
+  REDACTED,
+  isSensitiveKey,
+  redact,
+} from './redact';
 import { MAX_STRING_LENGTH } from './redact-text';
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzaW50In0.c2ludGV0aWNv';
@@ -45,6 +51,49 @@ describe('redact', () => {
     'OTP_CODE',
     'sentryDsn',
     'SENTRY_DSN',
+    // M-1: sigla pegada a otra palabra, o todo en minúsculas.
+    'TOTPCode',
+    'SMSOTPCode',
+    'EMAILOTPValue',
+    'MXCURPValue',
+    'OTPcode',
+    'totpcode',
+    'smsotpcode',
+    'userotpcode',
+    'employeecurphash',
+    'userOTP2',
+    'userotp2',
+    // L-7
+    'api.key',
+    'api key',
+    'private.key',
+    'database.url',
+    'redis.url',
+    'pwd',
+    'dbPwd',
+    'accessKey',
+    'access_key_id',
+    'signingKey',
+    'encryption-key',
+    'clave',
+    'nuevaClave',
+    'claves',
+    'claveacceso',
+    'contraseña',
+    'Contraseña'.normalize('NFD'),
+    'contrasena',
+    'huella',
+    'huellaDactilar',
+    'fingerprint',
+    'deviceFingerprint',
+    'biométrico',
+    'DatosBiométricos',
+    'biometrico',
+    'pin',
+    'PIN',
+    'userPin',
+    'pin_code',
+    'PINCode',
   ])('considera sensible la clave %p', (key) => {
     expect(isSensitiveKey(key)).toBe(true);
   });
@@ -66,6 +115,21 @@ describe('redact', () => {
     'recordsNumber',
     'code',
     'design',
+    'FOOTPrint',
+    'ROOTPath',
+    'FOOTPRINT',
+    'rootphash',
+    'TRANSSize',
+    'spinner',
+    'mapping',
+    'pinned',
+    'shipping',
+    'PINNED',
+    'enclave',
+    'autoclave',
+    'secureEnclave',
+    'accessLevel',
+    'keyboard',
   ])('no considera sensible %p', (key) => {
     expect(isSensitiveKey(key)).toBe(false);
   });
@@ -249,5 +313,100 @@ describe('redact', () => {
     const out = redact(JSON.parse('{"__proto__":{"a":1}}')) as object;
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
     expect(Object.keys(out)).toEqual(['__proto__']);
+  });
+
+  // L-6: cada palabra de AUTH_WORD y la herencia a través de toJSON.
+  it.each([
+    'auth',
+    'oauth',
+    'oauth2',
+    'OAuth2Callback',
+    'authentication',
+    'login',
+    'signin',
+    'mfa',
+    'MFAData',
+    '2fa',
+    'totp_setup',
+  ])('redacta code dentro de %p', (key) => {
+    const expected = key === 'totp_setup' ? REDACTED : { code: REDACTED };
+    expect(redact({ [key]: { code: '123456' } })).toEqual({ [key]: expected });
+  });
+
+  it('redacta code en el resultado de un toJSON dentro de auth', () => {
+    const dto = { toJSON: () => ({ code: '123456', method: 'sms' }) };
+    expect(redact({ auth: dto, other: { ...dto } })).toEqual({
+      auth: { code: REDACTED, method: 'sms' },
+      other: { code: '123456', method: 'sms' },
+    });
+  });
+
+  it('un toJSON encadenado suma profundidad', () => {
+    const chain = (n: number): object => ({
+      toJSON: () => (n === 0 ? { fin: 1 } : chain(n - 1)),
+    });
+    expect(redact(chain(4))).toEqual({ fin: 1 });
+    expect(redact(chain(5))).toBe('[MaxDepth]');
+  });
+
+  it('copia una subclase de Array a un arreglo simple', () => {
+    class Lista extends Array<unknown> {
+      toJSON() {
+        return [{ password: 'p4ss' }];
+      }
+    }
+    const list = Lista.from([{ password: 'p4ss' }, 'x']);
+    const own = Object.assign(['y'], { toJSON: () => 'Bearer abc123' });
+    const out = redact({ list, own }) as { list: unknown[] };
+    expect(Object.getPrototypeOf(out.list)).toBe(Array.prototype);
+    expect(JSON.stringify(out)).toBe(
+      `{"list":[{"password":"${REDACTED}"},"x"],"own":["y"]}`,
+    );
+  });
+
+  it('desenvuelve String, Number y Boolean', () => {
+    const text = new String('Bearer abc123');
+    const odd = Object.assign(new String('abc9'), { valueOf: () => ({}) });
+    expect(
+      redact([text, text, new Number(5), new Boolean(false), odd]),
+    ).toEqual([
+      `Bearer ${REDACTED}`,
+      `Bearer ${REDACTED}`,
+      5,
+      false,
+      undefined,
+    ]);
+  });
+
+  it('trata como binario un Buffer ya convertido a JSON', () => {
+    const data = JSON.parse(JSON.stringify(Buffer.from('huella'))) as object;
+    expect(redact([data, { type: 'Buffer', data: 'x' }])).toEqual([
+      '[Binary: 6 bytes]',
+      { type: 'Buffer', data: 'x' },
+    ]);
+  });
+
+  it('un arreglo se corta donde se llena la línea y dice cuánto falta', () => {
+    const list = Array.from({ length: 50 }, () => 'a'.repeat(8_192));
+    const out = redact(list) as string[];
+    // Caben 31 textos; el siguiente queda en su marca y cierra el arreglo.
+    expect(out).toHaveLength(33);
+    expect(out[30]).toBe(list[0]);
+    expect(out.slice(31)).toEqual([
+      '[truncado: 8192 caracteres]',
+      '[truncado: 18 elementos]',
+    ]);
+  });
+
+  it('con la línea llena marca lo que falta en cada tipo de valor', () => {
+    const full = () => {
+      const budget = new LineBudget();
+      budget.take(Infinity);
+      return budget;
+    };
+    expect(redact('abc', full())).toBe('[truncado: 3 caracteres]');
+    expect(redact(1, full())).toBe('[truncado]');
+    expect(redact([1], full())).toBe('[truncado]');
+    expect(redact({ a: 1 }, full())).toBe('[truncado]');
   });
 });

@@ -1,22 +1,28 @@
+import { types } from 'node:util';
 import { REDACTED, redactText } from './redact-text';
 
 export { REDACTED };
 
 /**
- * Claves cuyo valor nunca se registra (sin mayúsculas y por fragmento):
- * contraseñas, secretos, tokens, cookies, cabeceras de auth, cadenas de
- * conexión, biometría y firmas.
+ * Claves cuyo valor nunca se registra (sin mayúsculas ni tildes y por
+ * fragmento): contraseñas, secretos, tokens, cookies, cabeceras de auth,
+ * cadenas de conexión, biometría y firmas.
  */
 const SENSITIVE_FRAGMENT =
-  /pass(word)?|secret|token|authorization|cookie|api[-_]?key|credential|private[-_]?key|session|(database|redis)[-_]?url|biometr|signature|svix/i;
+  /pass(word)?|pwd|contrasena|secret|token|authorization|cookie|(api|private|access|signing|encryption)[-_. ]?key|credential|session|(database|redis)[-_. ]?url|biometr|huella|fingerprint|signature|svix/i;
 
 /**
  * Siglas sensibles. Solo cuentan al principio o al final de una palabra de la
  * clave: por fragmento, `footprint` y `rootPath` contienen `otp`, `recurPayment`
  * contiene `curp`, `transSize` contiene `nss` y `recordsNumber` contiene `dsn`.
+ * Dentro de una palabra en minúsculas (`smsotpcode`), solo ante un sufijo
+ * conocido; `ootp` queda fuera por `root` y `foot`.
  */
 const SENSITIVE_ACRONYM =
-  /^(otp|dsn|curp|rfc|nss|clabe)|(otp|dsn|curp|rfc|nss|clabe)$/i;
+  /^(otp|dsn|curp|rfc|nss|clabe)|(otp|dsn|curp|rfc|nss|clabe)\d*$|((?<!o)otp|dsn|curp|rfc|nss|clabe)(code|codigo|value|valor|hash|number|numero)/i;
+
+/** `pin` solo como palabra completa; `clave` no en `enclave` ni similares. */
+const SENSITIVE_WORD = /^pin$|^(?!(en|con|auto)claves?$).*clave/i;
 
 /** Objetos de autenticación, en los que `code` es un código de un solo uso. */
 const AUTH_WORD = /^(auth|oauth2?|authentication|login|signin|mfa|2fa|totp)$/i;
@@ -24,16 +30,52 @@ const AUTH_WORD = /^(auth|oauth2?|authentication|login|signin|mfa|2fa|totp)$/i;
 const MAX_DEPTH = 6;
 /** Máximo de elementos por arreglo y de claves por objeto. */
 export const MAX_ITEMS = 100;
+/** Máximo de bytes (UTF-8) de una línea de log, sin el salto final. */
+export const MAX_LINE_BYTES = 256 * 1_024;
+// Para las marcas de truncado (una por nivel abierto) y los campos fijos.
+const RESERVED_BYTES = 1_024;
 
-/** `userRFC_code` → `user`, `RFC`, `code`. */
+/** Bytes que aún caben en la línea; se comparte entre todos sus campos. */
+export class LineBudget {
+  private left = MAX_LINE_BYTES - RESERVED_BYTES;
+
+  get spent(): boolean {
+    return this.left <= 0;
+  }
+
+  /** Descuenta `bytes`. Si no caben, da la línea por llena. */
+  take(bytes: number): boolean {
+    const fits = bytes <= this.left;
+    this.left = fits ? this.left - bytes : 0;
+    return fits;
+  }
+}
+
+/** Bytes de un valor simple ya serializado, con su coma. */
+function jsonBytes(value: unknown): number {
+  // `undefined` no tiene JSON; dentro de un arreglo sale como `null`.
+  return Buffer.byteLength(JSON.stringify(value) ?? 'null') + 1;
+}
+
+/**
+ * `userRFC_code` → `user`, `RFC`, `code`. Una sigla seguida de otra palabra da
+ * además sus partes: `SMSOTPCode` → `SMSOTPCode`, `SMSOTP`, `Code`. Se conserva
+ * la entera porque en `OTPcode` el corte caería en `OT` + `Pcode`.
+ */
 function wordsOf(key: string): string[] {
-  return key.split(/(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+/);
+  return key
+    .split(/(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+/)
+    .flatMap((word) => [word, ...word.split(/(?<=[A-Z])(?=[A-Z][a-z])/)]);
 }
 
 export function isSensitiveKey(key: string): boolean {
+  // `contraseña` → `contrasena`, `biométrico` → `biometrico`.
+  const plain = key.normalize('NFD').replace(/\p{M}/gu, '');
   return (
-    SENSITIVE_FRAGMENT.test(key) ||
-    wordsOf(key).some((word) => SENSITIVE_ACRONYM.test(word))
+    SENSITIVE_FRAGMENT.test(plain) ||
+    wordsOf(plain).some(
+      (word) => SENSITIVE_ACRONYM.test(word) || SENSITIVE_WORD.test(word),
+    )
   );
 }
 
@@ -52,69 +94,128 @@ function hasToJson(value: object): value is { toJSON: () => unknown } {
   return typeof (value as { toJSON?: unknown }).toJSON === 'function';
 }
 
+/** Tamaño de un binario, también ya convertido por `Buffer.toJSON()`. */
+function binarySize(value: object): number | undefined {
+  if (ArrayBuffer.isView(value)) return value.byteLength;
+  const { type, data } = value as { type?: unknown; data?: unknown };
+  return type === 'Buffer' && Array.isArray(data) ? data.length : undefined;
+}
+
 /**
  * Copia profunda apta para logs: sin valores de claves sensibles, sin
- * credenciales dentro de los textos y con profundidad, longitud y número de
- * elementos acotados. No modifica el original. Un objeto ya visitado sale como
- * `[Circular]`. Lanza solo si lanza un getter o un `toJSON` del valor.
+ * credenciales dentro de los textos y con profundidad, longitud, número de
+ * elementos y tamaño total acotados. No modifica el original. Un objeto ya
+ * visitado sale como `[Circular]`. Lanza solo si lanza un getter o un `toJSON`
+ * del valor.
  */
-export function redact(value: unknown): unknown {
-  return copy(value, 0, new WeakSet(), false);
+export function redact(value: unknown, budget = new LineBudget()): unknown {
+  return copy(value, 0, { seen: new WeakSet(), budget }, false);
+}
+
+interface CopyState {
+  readonly seen: WeakSet<object>;
+  readonly budget: LineBudget;
+}
+
+/** Valor simple, o una marca si ya no cabe en la línea. */
+function leaf(value: unknown, { budget }: CopyState): unknown {
+  if (budget.take(jsonBytes(value))) return value;
+  return typeof value === 'string'
+    ? `[truncado: ${value.length} caracteres]`
+    : '[truncado]';
 }
 
 function copy(
   value: unknown,
   depth: number,
-  seen: WeakSet<object>,
+  state: CopyState,
   inAuth: boolean,
 ): unknown {
-  if (typeof value === 'string') return redactText(value);
-  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'string') return leaf(redactText(value), state);
+  if (typeof value === 'bigint') {
+    return leaf(redactText(value.toString()), state);
+  }
   // JSON no los representa; una función `toJSON` propia, además, se ejecutaría
   // al serializar y su resultado saldría sin redactar.
   if (typeof value === 'function' || typeof value === 'symbol') {
-    return undefined;
+    return leaf(undefined, state);
   }
-  if (value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object') return leaf(value, state);
+  // `new String('x')` tiene una clave por carácter: se registra lo que envuelve.
+  if (types.isBoxedPrimitive(value)) {
+    const inner: unknown = value.valueOf();
+    return copy(
+      typeof inner === 'object' ? undefined : inner,
+      depth,
+      state,
+      inAuth,
+    );
+  }
   // Un binario puede ser una plantilla biométrica o una clave.
-  if (ArrayBuffer.isView(value)) return `[Binary: ${value.byteLength} bytes]`;
-  if (seen.has(value)) return '[Circular]';
-  if (depth >= MAX_DEPTH) return '[MaxDepth]';
-  seen.add(value);
+  const size = binarySize(value);
+  if (size !== undefined) return leaf(`[Binary: ${size} bytes]`, state);
+  if (state.seen.has(value)) return leaf('[Circular]', state);
+  if (depth >= MAX_DEPTH) return leaf('[MaxDepth]', state);
+  state.seen.add(value);
 
-  if (Array.isArray(value)) {
-    const items = value
-      .slice(0, MAX_ITEMS)
-      .map((item) => copy(item, depth + 1, seen, inAuth));
-    const extra = value.length - MAX_ITEMS;
-    if (extra > 0) items.push(`[truncado: ${extra} elementos]`);
-    return items;
-  }
+  if (Array.isArray(value)) return copyArray(value, depth, state, inAuth);
 
   const isError = value instanceof Error;
   if (!isError && hasToJson(value)) {
     const json = value.toJSON();
-    if (json !== value) return copy(json, depth + 1, seen, inAuth);
+    if (json !== value) return copy(json, depth + 1, state, inAuth);
   }
+  return copyObject(
+    (isError ? errorFields(value) : value) as Record<string, unknown>,
+    depth,
+    state,
+    inAuth,
+  );
+}
 
-  const source = (isError ? errorFields(value) : value) as Record<
-    string,
-    unknown
-  >;
+function copyArray(
+  value: readonly unknown[],
+  depth: number,
+  state: CopyState,
+  inAuth: boolean,
+): unknown {
+  if (!state.budget.take(3)) return '[truncado]';
+  // Arreglo nuevo y simple: `slice` o `map` conservarían una subclase, y con
+  // ella un `toJSON` que devolvería el original sin redactar.
+  const items: unknown[] = [];
+  const limit = Math.min(value.length, MAX_ITEMS);
+  while (items.length < limit && !state.budget.spent) {
+    items.push(copy(value[items.length], depth + 1, state, inAuth));
+  }
+  const extra = value.length - items.length;
+  if (extra > 0) items.push(`[truncado: ${extra} elementos]`);
+  return items;
+}
+
+function copyObject(
+  source: Record<string, unknown>,
+  depth: number,
+  state: CopyState,
+  inAuth: boolean,
+): unknown {
+  if (!state.budget.take(3)) return '[truncado]';
   const keys = Object.keys(source);
-  const entries = keys.slice(0, MAX_ITEMS).map((key): [string, unknown] => {
+  const entries: [string, unknown][] = [];
+  for (const key of keys.slice(0, MAX_ITEMS)) {
+    const name = redactText(key);
+    if (state.budget.spent || !state.budget.take(jsonBytes(name))) break;
     const sensitive = isSensitiveKey(key) || (inAuth && /^code$/i.test(key));
     const item = sensitive
-      ? REDACTED
+      ? leaf(REDACTED, state)
       : copy(
           source[key],
           depth + 1,
-          seen,
+          state,
           wordsOf(key).some((word) => AUTH_WORD.test(word)),
         );
-    return [redactText(key), item];
-  });
-  const extra = keys.length - MAX_ITEMS;
+    entries.push([name, item]);
+  }
+  const extra = keys.length - entries.length;
   if (extra > 0) entries.push(['[truncado]', `${extra} claves`]);
   // `fromEntries` crea propiedades propias: una clave `__proto__` no toca el
   // prototipo de la copia.
