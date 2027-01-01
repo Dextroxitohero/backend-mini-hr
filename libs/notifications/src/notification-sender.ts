@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
-import { AppException, RequestContext } from '@app/common';
+import { AppException, RequestContext, resolveRequestId } from '@app/common';
 import { captureJobContext, sanitizeError } from '@app/queue';
 import type { EmailJobPayload, EmailJobRequest } from './email-job';
 import { EmailJobQueue, parseEmailRequest } from './email-queue';
@@ -192,14 +192,29 @@ export class NotificationSender {
    *
    * Con una clave `repeated`, BullMQ no crea otro job si ya tenía uno. Si ese ya
    * falló, nadie volverá a escribir su resultado: `onFailure` y `CONFLICT`.
+   *
+   * Sin un `requestId` válido en el contexto, el que se genera es el mismo en el
+   * job y en los avisos de aquí.
    */
-  private async enqueue(
-    { id, tenantId }: NotificationMessageRecord,
+  private enqueue(
+    message: NotificationMessageRecord,
     job: EmailJobRequest,
     onFailure: MessageTransition,
     repeated = false,
   ): Promise<void> {
-    const requestId = RequestContext.requestId() ?? randomUUID();
+    const requestId = resolveRequestId(RequestContext.requestId());
+    return RequestContext.run({ ...RequestContext.current(), requestId }, () =>
+      this.enqueueWith(requestId, message, job, onFailure, repeated),
+    );
+  }
+
+  private async enqueueWith(
+    requestId: string,
+    { id, tenantId }: NotificationMessageRecord,
+    job: EmailJobRequest,
+    onFailure: MessageTransition,
+    repeated: boolean,
+  ): Promise<void> {
     let confirmed = true;
     try {
       await RequestContext.run({ requestId, tenantId }, async () => {

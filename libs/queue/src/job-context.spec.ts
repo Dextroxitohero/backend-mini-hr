@@ -1,8 +1,11 @@
-import { RequestContext } from '@app/common';
+import { RequestContext, isValidRequestId } from '@app/common';
+import type { Job } from 'bullmq';
 import {
   JOB_ENVELOPE_VERSION,
   JobProducer,
   captureJobContext,
+  contextOfJob,
+  generatedRequestId,
   isJobEnvelope,
   restoreJobContext,
   runInJobContext,
@@ -185,6 +188,73 @@ describe('runInJobContext', () => {
       jobName: 'send',
     });
     expect(loggedWithId).toBe(GENERATED);
+  });
+});
+
+describe('requestId generado de un job', () => {
+  const job = {
+    id: '7',
+    name: 'send',
+    queueName: 'email',
+    timestamp: 1_767_225_600_000,
+    data: { to: 'x@example.test' } as unknown,
+  };
+  const withMeta = (requestId: unknown) => ({
+    v: 1,
+    meta: { requestId, tenantId: 'tenant-1' },
+    payload: 'p',
+  });
+
+  it('es un UUID válido para §4 y siempre el mismo', () => {
+    const id = generatedRequestId(job);
+    expect(id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(isValidRequestId(id)).toBe(true);
+    expect(generatedRequestId({ ...job })).toBe(id);
+  });
+
+  it.each<[string, Partial<Job>]>([
+    ['cola', { queueName: 'reports' }],
+    ['id', { id: '8' }],
+    // Un job borrado y vuelto a crear con el mismo id es otro.
+    ['fecha de alta', { timestamp: 1_767_225_600_001 }],
+  ])('cambia con otra %s', (_name, change) => {
+    expect(generatedRequestId({ ...job, ...change })).not.toBe(
+      generatedRequestId(job),
+    );
+  });
+
+  it('sin id de job es aleatorio', () => {
+    const anonymous = { ...job, id: undefined };
+    expect(generatedRequestId(anonymous)).not.toBe(
+      generatedRequestId(anonymous),
+    );
+  });
+
+  it.each([undefined, 'con espacios', 'x'.repeat(129)])(
+    'con meta.requestId %p, todos los intentos comparten uno nuevo',
+    (requestId) => {
+      const attempt = () =>
+        runInJobContext(
+          { ...job, data: withMeta(requestId) },
+          () => RequestContext.requestId(),
+          { logger: fakeLogger() },
+        );
+      expect(attempt()).toBe(generatedRequestId(job));
+      expect(attempt()).toBe(generatedRequestId(job));
+      expect(contextOfJob({ ...job, data: withMeta(requestId) })).toEqual({
+        requestId: generatedRequestId(job),
+        tenantId: 'tenant-1',
+      });
+    },
+  );
+
+  it('uno válido del sobre prevalece', () => {
+    expect(contextOfJob({ ...job, data: withMeta('req-1') })).toEqual({
+      requestId: 'req-1',
+      tenantId: 'tenant-1',
+    });
   });
 });
 

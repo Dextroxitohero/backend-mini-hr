@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { LoggerService } from '@nestjs/common';
 import { RequestContext, isValidRequestId } from '@app/common';
@@ -141,7 +141,37 @@ export function restoreJobContext<T = unknown>(
   };
 }
 
-export type ContextJob = Pick<Job, 'id' | 'name' | 'queueName' | 'data'>;
+export type ContextJob = Pick<Job, 'id' | 'name' | 'queueName' | 'data'> &
+  Partial<Pick<Job, 'timestamp'>>;
+
+/**
+ * `requestId` de un job que no trae uno válido: un UUID derivado de su cola, su
+ * id y su fecha de alta. Así, todos sus intentos, sus eventos y su entrada en la
+ * DLQ comparten el mismo sin escribir nada en Redis. No depende de los datos del
+ * job ni del valor rechazado. Sin id no hay de qué derivarlo: uno aleatorio.
+ */
+export function generatedRequestId(
+  job: Pick<ContextJob, 'id' | 'queueName' | 'timestamp'>,
+): string {
+  if (job.id === undefined || job.id === null) return randomUUID();
+  const bytes = createHash('sha256')
+    .update(JSON.stringify([job.queueName, job.id, job.timestamp ?? null]))
+    .digest()
+    .subarray(0, 16);
+  // UUID v8 (RFC 9562): contenido propio, con la versión y la variante estándar.
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return bytes
+    .toString('hex')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
+/** Contexto de un job, el mismo en todos sus intentos y eventos. */
+export function contextOfJob(
+  job: Pick<ContextJob, 'id' | 'queueName' | 'timestamp' | 'data'>,
+): JobContext {
+  return restoreJobContext(job.data, () => generatedRequestId(job)).context;
+}
 
 /**
  * Ejecuta `fn` dentro del contexto restaurado del job (AsyncLocalStorage):
@@ -154,7 +184,10 @@ export function runInJobContext<T, R>(
   fn: (payload: T, context: JobContext) => R,
   deps: JobContextDeps = {},
 ): R {
-  const restored = restoreJobContext<T>(job.data, deps.generateId);
+  const restored = restoreJobContext<T>(
+    job.data,
+    deps.generateId ?? (() => generatedRequestId(job)),
+  );
   return RequestContext.run(restored.context, () => {
     if (restored.issue) {
       (deps.logger ?? defaultLogger).warn({

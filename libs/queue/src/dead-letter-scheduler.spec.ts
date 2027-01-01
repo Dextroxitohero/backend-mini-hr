@@ -242,7 +242,17 @@ describe('DeadLetterReconcileScheduler', () => {
     expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
     expect(email.source.getFailed).toHaveBeenCalledWith(0, 9);
 
+    const seen: (string | undefined)[] = [requestId];
+    email.source.getFailedCount.mockImplementation(() => {
+      seen.push(RequestContext.requestId());
+      return Promise.resolve(1);
+    });
+    await sweep({ id: 'r1', data: { queue: 'email' } });
+    const [first, repeated] = seen;
+    expect(repeated).toBe(first);
+    seen.length = 0;
     await sweep({ id: 'r2', data: { queue: 'email' } });
+    expect(seen[0]).not.toBe(first);
     await sweep({ id: 'r3', data: { queue: 'email' } });
     expect([...email.stored.keys()]).toEqual(['dl-1']);
     expect(email.dlq.add).toHaveBeenCalledTimes(1);

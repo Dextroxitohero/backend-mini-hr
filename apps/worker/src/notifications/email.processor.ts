@@ -1,5 +1,6 @@
 import { InjectQueue, OnWorkerEvent, Processor } from '@nestjs/bullmq';
 import { Inject } from '@nestjs/common';
+import { RequestContext } from '@app/common';
 import { UnrecoverableError } from 'bullmq';
 import type { Job, Queue } from 'bullmq';
 import {
@@ -29,6 +30,7 @@ import {
   DeadLetterProcessor,
   DeadLetterQueue,
   InjectDeadLetterQueue,
+  contextOfJob,
   restoreJobContext,
   sanitizeError,
 } from '@app/queue';
@@ -139,7 +141,17 @@ export class EmailProcessor extends DeadLetterProcessor<
    * `EmailSecretsSweeper`.
    */
   @OnWorkerEvent('completed')
-  async onCompleted(job: Job, result: EmailSendResult): Promise<void> {
+  onCompleted(job: Job, result: EmailSendResult): Promise<void> {
+    // BullMQ avisa fuera del contexto de `process`.
+    return RequestContext.run(contextOfJob(job), () =>
+      this.afterCompleted(job, result),
+    );
+  }
+
+  private async afterCompleted(
+    job: Job,
+    result: EmailSendResult,
+  ): Promise<void> {
     const data: unknown = job.data;
     try {
       await removeDeliveredEmail(job);

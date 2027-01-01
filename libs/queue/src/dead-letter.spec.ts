@@ -8,7 +8,7 @@ import {
   replayJobId,
 } from './dead-letter';
 import type { DeadLetterPayload } from './dead-letter';
-import { wrapJobData } from './job-context';
+import { contextOfJob, generatedRequestId, wrapJobData } from './job-context';
 
 type FakeJob = {
   id: string;
@@ -262,7 +262,8 @@ describe('DeadLetterQueue', () => {
     expect(await dlq.reconcile(target as never)).toMatchObject({ moved: 0 });
     expect(target.jobs.get(newId)).toMatchObject({
       name: 'send-welcome',
-      data: { to: 'persona@example.test' },
+      // No traía sobre: ahora viaja con el requestId de la entrada.
+      data: { payload: { to: 'persona@example.test' } },
     });
   });
 
@@ -436,6 +437,63 @@ describe('DeadLetterQueue.moveToDeadLetter (BE-01-FIX-02)', () => {
     await dlq.moveToDeadLetter(job({ data: envelope() }), new Error('x'));
     const newId = await dlq.replay('42', target as never);
     expect(target.jobs.get(newId)!.data).toEqual(envelope());
+  });
+
+  it.each<[string, unknown, string | null]>([
+    ['sin sobre', { to: 'persona@example.test' }, null],
+    [
+      'con un requestId inválido',
+      {
+        v: 1,
+        meta: { requestId: 'no válido', tenantId: 'tenant-1' },
+        payload: { to: 'persona@example.test' },
+      },
+      'tenant-1',
+    ],
+  ])(
+    'job %s: la DLQ y el replay conservan el requestId de sus intentos',
+    async (_name, data, tenantId) => {
+      const dlqQueue = new FakeQueue('email.dlq');
+      const target = new FakeQueue('email');
+      const dlq = dlqFor(dlqQueue);
+      const failed = job({ data });
+      const { requestId } = contextOfJob(failed);
+
+      await dlq.moveToDeadLetter(failed, new Error('x'));
+      const entry = dlqQueue.jobs.get('dl-42')!.data as DeadLetterPayload;
+      expect(entry).toMatchObject({ requestId, tenantId, data });
+      expect(requestId).toBe(generatedRequestId(failed));
+
+      const newId = await dlq.replay('42', target as never);
+      expect(target.jobs.get(newId)!.data).toEqual(
+        wrapJobData({ to: 'persona@example.test' }, { requestId, tenantId }),
+      );
+    },
+  );
+
+  it('replay: el requestId válido del sobre prevalece sobre el de la entrada', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const target = new FakeQueue('email');
+    const dlq = dlqFor(dlqQueue);
+    await dlq.moveToDeadLetter(job({ data: envelope() }), new Error('x'));
+    const stored = dlqQueue.jobs.get('dl-42')!;
+    stored.data = { ...(stored.data as DeadLetterPayload), requestId: 'otro' };
+    const newId = await dlq.replay('42', target as never);
+    expect(target.jobs.get(newId)!.data).toEqual(envelope());
+  });
+
+  it('replay de una entrada sin requestId válido: datos intactos', async () => {
+    const dlqQueue = new FakeQueue('email.dlq');
+    const target = new FakeQueue('email');
+    const dlq = dlqFor(dlqQueue);
+    await dlq.moveToDeadLetter(job(), new Error('x'));
+    const stored = dlqQueue.jobs.get('dl-42')!;
+    stored.data = {
+      ...(stored.data as DeadLetterPayload),
+      requestId: 'no válido',
+    };
+    const newId = await dlq.replay('42', target as never);
+    expect(target.jobs.get(newId)!.data).toEqual(job().data);
   });
 });
 

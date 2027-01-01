@@ -239,6 +239,32 @@ describe('NotificationSender', () => {
       expect(seen).toEqual([{ requestId: 'req-1', tenantId: 'tenant-a' }]);
     });
 
+    it.each([undefined, 'no válido'])(
+      'con requestId de contexto %p, el job y los avisos comparten uno nuevo',
+      async (incoming) => {
+        let enqueued: string | undefined;
+        queue.enqueue.mockImplementationOnce(() => {
+          enqueued = RequestContext.requestId();
+          return Promise.reject(new Error('caído'));
+        });
+        const attempt = () => sender.send(welcome);
+        await expect(
+          incoming === undefined
+            ? attempt()
+            : RequestContext.run({ requestId: incoming }, attempt),
+        ).rejects.toThrow();
+        expect(enqueued).toMatch(UUID_V4);
+        const entries = lines.map(
+          (line) => JSON.parse(line) as Record<string, unknown>,
+        );
+        expect(entries.map((entry) => entry.msg)).toEqual([
+          'No se pudo encolar un mensaje',
+        ]);
+        expect(entries[0].requestId).toBe(enqueued);
+        expect(lines.join()).not.toContain('no válido');
+      },
+    );
+
     it('no guarda ni registra secretos, variables ni la dirección completa', async () => {
       queue.enqueue.mockRejectedValueOnce(new Error('caído'));
       await expect(sender.send(otp)).rejects.toThrow();

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Inject, Injectable, Logger, Module } from '@nestjs/common';
 import type {
@@ -18,6 +17,7 @@ import type { ReconcileCursor } from './dead-letter';
 import { DeadLetterProcessor } from './dead-letter-processor';
 import { QueueDeadLetterReconciler } from './dead-letter-reconciler';
 import type { ReconcileCursorStore } from './dead-letter-reconciler';
+import { generatedRequestId } from './job-context';
 import { deadLetterQueueName } from './job-policy';
 import { sanitizeError } from './sanitize';
 
@@ -273,10 +273,13 @@ export class DeadLetterReconcileScheduler
     }
   }
 
-  /** Un barrido. Cada uno lleva su propio `requestId` en los logs (§4). */
+  /**
+   * Un barrido. Cada uno es un job distinto y lleva su propio `requestId` en los
+   * logs (§4); si BullMQ repite el mismo job, lo conserva.
+   */
   private sweep(job: Job): Promise<void> {
     return RequestContext.run(
-      { requestId: randomUUID(), tenantId: null },
+      { requestId: generatedRequestId(job), tenantId: null },
       async () => {
         const name = (job.data as { queue?: unknown } | undefined)?.queue;
         const reconciler =

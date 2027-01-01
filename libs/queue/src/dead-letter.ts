@@ -1,7 +1,7 @@
-import { formatInstant } from '@app/common';
+import { formatInstant, isValidRequestId } from '@app/common';
 import { UnrecoverableError } from 'bullmq';
 import type { Job, JobsOptions, Queue } from 'bullmq';
-import { restoreJobContext } from './job-context';
+import { contextOfJob, restoreJobContext, wrapJobData } from './job-context';
 import type { JobContext } from './job-context';
 import { sanitizeError } from './sanitize';
 
@@ -37,7 +37,7 @@ type FailedJob = Pick<
   Job,
   'id' | 'name' | 'data' | 'attemptsMade' | 'opts' | 'queueName'
 > &
-  Partial<Pick<Job, 'finishedOn'>>;
+  Partial<Pick<Job, 'finishedOn' | 'timestamp'>>;
 
 function isUnrecoverable(error: unknown): boolean {
   return (
@@ -65,13 +65,14 @@ export function isFinalFailure(job: FailedJob, error: unknown): boolean {
 
 /**
  * Carga de la DLQ. `context` es el contexto ya restaurado del job; si falta,
- * se restaura de `job.data` (validado con §4, nunca de datos sin sobre).
+ * se restaura de `job.data` (validado con §4, nunca de datos sin sobre) y, si
+ * no trae un `requestId` válido, es el mismo que tuvo en sus intentos.
  */
 export function buildDeadLetter(
   job: FailedJob,
   error: unknown,
   now: Date = new Date(),
-  context: JobContext = restoreJobContext(job.data).context,
+  context: JobContext = contextOfJob(job),
 ): DeadLetterPayload {
   return {
     originalQueue: job.queueName,
@@ -539,7 +540,8 @@ export class DeadLetterQueue {
   /**
    * Reencola el job en su cola original con un id nuevo (intentos desde cero)
    * y lo quita de la DLQ. Los datos se reencolan intactos: el sobre conserva
-   * el `requestId` original. Devuelve el id del job nuevo.
+   * el `requestId` original. Si no traían uno válido, llevan el de la entrada.
+   * Devuelve el id del job nuevo.
    *
    * Idempotente ante una caída entre pasos; basta con repetir la llamada:
    * 1. `add` con id determinista (`replayJobId`): repetido, BullMQ no crea
@@ -567,7 +569,7 @@ export class DeadLetterQueue {
     let jobId = payload.replayedJobId;
     if (jobId === undefined) {
       jobId = replayJobId(payload);
-      await target.add(payload.name, payload.data, { jobId });
+      await target.add(payload.name, correlatedData(payload), { jobId });
       await dlJob.updateData({ ...payload, replayedJobId: jobId });
     }
     await removeFailedOriginal(target, originalJobId);
@@ -593,6 +595,17 @@ export class DeadLetterQueue {
     await dlJob.remove();
     return true;
   }
+}
+
+/**
+ * Datos para reencolar una entrada. El job nuevo tiene otro id, así que un
+ * `requestId` generado solo se conserva si viaja en el sobre.
+ */
+function correlatedData({ data, requestId }: DeadLetterPayload): unknown {
+  const { context, payload, issue } = restoreJobContext(data);
+  // Una entrada antigua o manipulada puede no traer uno válido.
+  if (!issue || !isValidRequestId(requestId)) return data;
+  return wrapJobData(payload, { requestId, tenantId: context.tenantId });
 }
 
 function finishedOnOf(

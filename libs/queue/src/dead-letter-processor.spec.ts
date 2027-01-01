@@ -367,7 +367,7 @@ describe('DeadLetterProcessor: onFailed no se redefine (BE-01-FIX-03)', () => {
     expect(await hooked.onFailed(job(3), failure())).toBe('moved');
     expect(await hooked.onFailed(job(3), failure())).toBe('duplicate');
     expect(seen).toEqual([
-      'not-final:-',
+      'not-final:req-sint-1',
       'moved:req-sint-1',
       'duplicate:req-sint-1',
     ]);

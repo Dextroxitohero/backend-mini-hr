@@ -54,6 +54,8 @@ export {
   JOB_ENVELOPE_VERSION,
   JobProducer,
   captureJobContext,
+  contextOfJob,
+  generatedRequestId,
   isJobEnvelope,
   restoreJobContext,
   runInJobContext,

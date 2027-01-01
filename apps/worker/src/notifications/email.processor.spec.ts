@@ -880,10 +880,31 @@ describe('EmailProcessor', () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('No se pudieron borrar los datos');
       expect(lines[0]).not.toContain('clave-sintetica');
+      // BullMQ emite `completed` fuera del contexto de `process`.
+      expect(JSON.parse(lines[0])).toMatchObject(CONTEXT);
     });
   });
 
   describe('estado del mensaje (BE-07-004)', () => {
+    it('los avisos de un intento con reintento pendiente llevan el contexto del job', async () => {
+      const { enqueue, attempt, email, messages } = setup(
+        failing(new EmailSendError('timeout')),
+      );
+      jest
+        .spyOn(messages, 'transition')
+        .mockRejectedValue(new Error('base caída'));
+      await enqueue(welcome);
+      await attempt(email.jobs.get(idOf(welcome))!);
+      const entries = lines.map(
+        (line) => JSON.parse(line) as Record<string, unknown>,
+      );
+      expect(entries.map(({ msg }) => msg)).toEqual([
+        'Job fallido',
+        'No se pudo guardar el estado de un mensaje',
+      ]);
+      for (const entry of entries) expect(entry).toMatchObject(CONTEXT);
+    });
+
     it('sent con el proveedor, su id, los intentos y la fecha', async () => {
       const { deliver, messages } = setup(
         failing(new EmailSendError('timeout')),

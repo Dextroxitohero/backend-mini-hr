@@ -1,9 +1,10 @@
 import { InjectQueue, OnWorkerEvent } from '@nestjs/bullmq';
+import { RequestContext } from '@app/common';
 import type { Job } from 'bullmq';
 import { ContextualProcessor } from './contextual-processor';
 import { DeadLetterQueue, isFinalFailure } from './dead-letter';
 import type { DeadLetterOutcome, DlqQueue } from './dead-letter';
-import { runInJobContext } from './job-context';
+import { contextOfJob, runInJobContext } from './job-context';
 import type { JobContext } from './job-context';
 import { deadLetterQueueName } from './job-policy';
 import { sanitizeError } from './sanitize';
@@ -79,7 +80,7 @@ export abstract class DeadLetterProcessor<
 
   /**
    * Hook tras procesar el evento `failed` (cualquier resultado salvo
-   * `ignored`). Se ejecuta en el contexto del job si el fallo es definitivo.
+   * `ignored`). Se ejecuta en el contexto del job.
    * Un error aquí se registra saneado y no cambia el resultado.
    */
   protected afterFailed(
@@ -94,10 +95,12 @@ export abstract class DeadLetterProcessor<
     error: unknown,
   ): Promise<FailedEventOutcome> {
     if (!job) return 'ignored';
-    // Fallo con reintento pendiente: no se restaura contexto ni se registra
-    // nada (ya lo hizo `process`).
+    // Fallo con reintento pendiente: no se registra nada (ya lo hizo `process`),
+    // pero lo que registre `afterFailed` lleva el contexto del job.
     if (!isFinalFailure(job, error)) {
-      await this.runAfterFailed('not-final', job, error);
+      await RequestContext.run(contextOfJob(job), () =>
+        this.runAfterFailed('not-final', job, error),
+      );
       return 'not-final';
     }
 
