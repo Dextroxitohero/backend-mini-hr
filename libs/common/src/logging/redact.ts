@@ -1,5 +1,10 @@
 import { types } from 'node:util';
-import { REDACTED, redactText } from './redact-text';
+import {
+  CREDENTIAL_HEADER,
+  ENCODED_ENYE_PATTERN,
+  REDACTED,
+  redactText,
+} from './redact-text';
 
 export { REDACTED };
 
@@ -31,6 +36,9 @@ const SENSITIVE_WORD =
 
 /** Objetos de autenticación, en los que `code` es un código de un solo uso. */
 const AUTH_WORD = /^(auth|oauth2?|authentication|login|signin|mfa|2fa|totp)$/i;
+
+/** Arreglos de cabeceras: nombre y valor alternos, o parejas `[nombre, valor]`. */
+const HEADER_LIST = /^(raw|request|response)?[-_]?(headers|trailers)$/i;
 
 const MAX_DEPTH = 6;
 /** Máximo de elementos por arreglo y de claves por objeto. */
@@ -84,8 +92,11 @@ export function freeName(
 }
 
 export function isSensitiveKey(key: string): boolean {
-  // `contraseña` → `contrasena`, `biométrico` → `biometrico`.
-  const plain = key.normalize('NFD').replace(/\p{M}/gu, '');
+  // `contraseña` y `contrase%C3%B1a` → `contrasena`, `biométrico` → `biometrico`.
+  const plain = key
+    .replace(ENCODED_ENYE_PATTERN, 'n')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '');
   return (
     SENSITIVE_FRAGMENT.test(plain) ||
     wordsOf(plain).some(
@@ -124,12 +135,18 @@ function binarySize(value: object): number | undefined {
  * del valor.
  */
 export function redact(value: unknown, budget = new LineBudget()): unknown {
-  return copy(value, 0, { seen: new WeakSet(), budget }, false);
+  return copy(value, 0, { seen: new WeakSet(), budget }, {});
 }
 
 interface CopyState {
   readonly seen: WeakSet<object>;
   readonly budget: LineBudget;
+}
+
+/** Qué es, por su clave, el objeto o arreglo que contiene el valor. */
+interface Parent {
+  readonly auth?: boolean;
+  readonly headers?: boolean;
 }
 
 /** Valor simple, o una marca si ya no cabe en la línea. */
@@ -144,7 +161,7 @@ function copy(
   value: unknown,
   depth: number,
   state: CopyState,
-  inAuth: boolean,
+  parent: Parent,
 ): unknown {
   if (typeof value === 'string') return leaf(redactText(value), state);
   if (typeof value === 'bigint') {
@@ -163,7 +180,7 @@ function copy(
       typeof inner === 'object' ? undefined : inner,
       depth,
       state,
-      inAuth,
+      parent,
     );
   }
   // Un binario puede ser una plantilla biométrica o una clave.
@@ -173,18 +190,31 @@ function copy(
   if (depth >= MAX_DEPTH) return leaf('[MaxDepth]', state);
   state.seen.add(value);
 
-  if (Array.isArray(value)) return copyArray(value, depth, state, inAuth);
+  if (Array.isArray(value)) return copyArray(value, depth, state, parent);
 
   const isError = value instanceof Error;
   if (!isError && hasToJson(value)) {
     const json = value.toJSON();
-    if (json !== value) return copy(json, depth + 1, state, inAuth);
+    if (json !== value) return copy(json, depth + 1, state, parent);
   }
   return copyObject(
     (isError ? errorFields(value) : value) as Record<string, unknown>,
     depth,
     state,
-    inAuth,
+    parent,
+  );
+}
+
+/**
+ * Si `name` es una cabecera cuyo valor va detrás en el arreglo. Fuera de un
+ * arreglo de cabeceras solo cuentan las inequívocas: en `['password', 'email']`
+ * hay nombres de campo.
+ */
+function isHeaderName(name: unknown, parent: Parent): boolean {
+  return (
+    typeof name === 'string' &&
+    (CREDENTIAL_HEADER.test(name) ||
+      (parent.headers === true && isSensitiveKey(name)))
   );
 }
 
@@ -192,7 +222,7 @@ function copyArray(
   value: readonly unknown[],
   depth: number,
   state: CopyState,
-  inAuth: boolean,
+  parent: Parent,
 ): unknown {
   if (!state.budget.take(3)) return '[truncado]';
   // Arreglo nuevo y simple: `slice` o `map` conservarían una subclase, y con
@@ -200,7 +230,12 @@ function copyArray(
   const items: unknown[] = [];
   const limit = Math.min(value.length, MAX_ITEMS);
   while (items.length < limit && !state.budget.spent) {
-    items.push(copy(value[items.length], depth + 1, state, inAuth));
+    const at = items.length;
+    items.push(
+      at % 2 === 1 && isHeaderName(value[at - 1], parent)
+        ? leaf(REDACTED, state)
+        : copy(value[at], depth + 1, state, parent),
+    );
   }
   const extra = value.length - items.length;
   if (extra > 0) items.push(`[truncado: ${extra} elementos]`);
@@ -211,7 +246,7 @@ function copyObject(
   source: Record<string, unknown>,
   depth: number,
   state: CopyState,
-  inAuth: boolean,
+  parent: Parent,
 ): unknown {
   if (!state.budget.take(3)) return '[truncado]';
   const keys = Object.keys(source);
@@ -220,15 +255,14 @@ function copyObject(
     // Dos claves distintas pueden quedar iguales al redactarlas.
     const name = freeName(redactText(key), entries);
     if (state.budget.spent || !state.budget.take(jsonBytes(name))) break;
-    const sensitive = isSensitiveKey(key) || (inAuth && /^code$/i.test(key));
+    const sensitive =
+      isSensitiveKey(key) || (parent.auth && /^code$/i.test(key));
     const item = sensitive
       ? leaf(REDACTED, state)
-      : copy(
-          source[key],
-          depth + 1,
-          state,
-          wordsOf(key).some((word) => AUTH_WORD.test(word)),
-        );
+      : copy(source[key], depth + 1, state, {
+          auth: wordsOf(key).some((word) => AUTH_WORD.test(word)),
+          headers: HEADER_LIST.test(key),
+        });
     entries.set(name, item);
   }
   const extra = keys.length - entries.size;

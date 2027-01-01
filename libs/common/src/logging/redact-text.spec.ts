@@ -308,6 +308,230 @@ describe('redactText', () => {
       'redis://u:c@h?password=a@b9',
       `redis://${REDACTED}@h?password=${REDACTED}`,
     ],
+    // FIX3, M-1: todos los parámetros, también con listas separadas por punto y coma.
+    [
+      'AWS4 con SignedHeaders=a;b',
+      'Authorization: AWS4-HMAC-SHA256 Credential=AK/20270101/us/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=abc9 x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'AWS4 sin espacios entre parámetros',
+      'Authorization: AWS4-HMAC-SHA256 Credential=a/b,SignedHeaders=a;b;c,Signature=abc9 x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'AWS4 en JSON dentro de otro texto',
+      '{"m":"Authorization: AWS4-HMAC-SHA256 Credential=a, SignedHeaders=a;b, Signature=abc9","n":1}',
+      `{"m":"Authorization: ${REDACTED}","n":1}`,
+    ],
+    [
+      'AWS4 con encodeURI',
+      'Authorization:%20AWS4-HMAC-SHA256%20Credential=a/b,%20SignedHeaders=a;b,%20Signature=abc9 x',
+      `Authorization:%20${REDACTED} x`,
+    ],
+    [
+      'AWS4 con +',
+      'authorization=AWS4-HMAC-SHA256+Credential=a,+SignedHeaders=a;b,+Signature=abc9&n=1',
+      `authorization=${REDACTED}&n=1`,
+    ],
+    [
+      'AWS4 con %3D y %3B',
+      'Authorization: AWS4-HMAC-SHA256 Credential%3Da, SignedHeaders%3Da%3Bb, Signature%3Dabc9 x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'AWS4 con encodeURIComponent',
+      'authorization%3A%20AWS4-HMAC-SHA256%20Credential%3Da%2C%20SignedHeaders%3Da%3Bb%2C%20Signature%3Dabc9&n=1',
+      `authorization%3A%20${REDACTED}&n=1`,
+    ],
+    [
+      'parámetros separados por ;',
+      'Authorization: Token token=a;nonce=abc9 x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'parámetros separados por ; con comillas',
+      'Authorization: Token token=a;nonce="abc 9"; b=\'c 9\' x',
+      `Authorization: ${REDACTED} x`,
+    ],
+    [
+      'un base64 con + y = no arrastra lo que sigue',
+      'Authorization: abc+def=, status=401',
+      `Authorization: ${REDACTED}, status=401`,
+    ],
+    [
+      'firma suelta',
+      'AWS4-HMAC-SHA256 Credential=a, SignedHeaders=a;b, Signature=abc9 x',
+      `AWS4-HMAC-SHA256 Credential=${REDACTED}, SignedHeaders=a;b, Signature=${REDACTED} x`,
+    ],
+    [
+      'X-Amz-Signature',
+      '/k?X-Amz-Signature=abc9&x=1',
+      `/k?X-Amz-Signature=${REDACTED}&x=1`,
+    ],
+    ['Signature%3D', 'Signature%3Dabc9 x', `Signature%3D${REDACTED} x`],
+    // FIX3, L-1: lo que util.inspect antepone a un objeto o arreglo.
+    ...[
+      "Foo { a: 'abc9' }",
+      "foo$1 { a: 'abc9' }",
+      "Map(1) { 'a' => 'abc9' }",
+      "Set(1) { 'abc9' }",
+      "[Object: null prototype] { a: 'abc9' }",
+      "[Foo(1): null prototype] [ 'abc9' ]",
+      "<ref *1> { a: 'abc9', b: [Circular *1] }",
+      "<ref *12> Foo { a: 'abc9' }",
+      "Foo [Tag x] { a: 'abc9' }",
+      "Foo <Complex prototype> { a: 'abc9' }",
+      "Foo(1) [ 'abc9' ]",
+      'Uint8Array(1) [ 99 ]',
+      'Buffer(2) [Uint8Array] [ 98, 99 ]',
+      "[Arguments] [ 'abc9' ]",
+      '<Buffer 61 62 63>',
+      "[ 'abc9' ]",
+    ].map((value) => [
+      `util.inspect: ${value}`,
+      `{ secret: ${value}, n: 1 }`,
+      `{ secret: ${REDACTED}, n: 1 }`,
+    ]),
+    [
+      'util.inspect: texto de varias líneas',
+      "{ privateKey: 'abc\\n' +\n    'def9\\n' +\n    'ghi', n: 'a' }",
+      `{ privateKey: '${REDACTED}', n: 'a' }`,
+    ],
+    [
+      'tras el valor, [x] no es parte de él',
+      'token: abc9 [TokenService]',
+      `token: ${REDACTED} [TokenService]`,
+    ],
+    // FIX3, L-2
+    ...[
+      'contrase%C3%91a',
+      'CONTRASE%c3%91A',
+      'contrase%25C3%2591a',
+      'contrase%D1a',
+      'contrase\\u00d1a',
+      'contrase\\\\u00D1a',
+      'contrasen\\u0303a',
+      'CONTRASEÑA',
+      'authorization_code',
+      'authorizationCode',
+      'authorization-code',
+      'authorization%5Fcode',
+      'password[a][b][c][d][e]',
+      'password.a.b.c.d.e.f.g.h',
+      'password%5Ba%5D%5Bb%5D%5Bc%5D%5Bd%5D%5Be%5D',
+      'token.token.token.token.token.token',
+    ].map((key) => [key, `${key}=abc9&n=1`, `${key}=${REDACTED}&n=1`]),
+    ['Bearer%5B', 'Bearer%5Babc9%5D x', `Bearer%5B${REDACTED} x`],
+    ['Bearer%28', 'Bearer%28abc9', `Bearer%28${REDACTED}`],
+    ['Bearer%3C', 'Bearer%3Cabc9', `Bearer%3C${REDACTED}`],
+    ['Bearer%7B', 'Bearer%7Babc9', `Bearer%7B${REDACTED}`],
+    [
+      'rawHeaders de util.inspect',
+      "rawHeaders: [\n  'Host', 'h',\n  'authorization', 'ApiKey abc9',\n  'Accept', '*/*' ]",
+      `rawHeaders: [\n  'Host', 'h',\n  'authorization', '${REDACTED}',\n  'Accept', '*/*' ]`,
+    ],
+    [
+      'rawHeaders en JSON',
+      '["Cookie","a=b; c=9","Set-Cookie","d=9","Proxy-Authorization","x 9","X-Api-Key","9","X-Auth-Token","9","n","1"]',
+      `["Cookie","${REDACTED}","Set-Cookie","${REDACTED}","Proxy-Authorization","${REDACTED}","X-Api-Key","${REDACTED}","X-Auth-Token","${REDACTED}","n","1"]`,
+    ],
+    [
+      'rawHeaders en JSON escapado',
+      '[\\"authorization\\",\\"ApiKey 9\\",\\"n\\"]',
+      `[\\"authorization\\",\\"${REDACTED}\\",\\"n\\"]`,
+    ],
+    [
+      'rawHeaders codificado',
+      '%22authorization%22%2C%22ApiKey%209%22 x',
+      `%22authorization%22%2C${REDACTED} x`,
+    ],
+    // FIX3, L-3
+    ['pegado tras el cierre', 'token={a}abc9 x', `token=${REDACTED} x`],
+    // FIX3, L-5
+    ['"nip"', '{"nip":"12 34","n":1}', `{"nip":"${REDACTED}","n":1}`],
+    ['"pin"', '{"pin" : 1234,"n":1}', `{"pin" : ${REDACTED},"n":1}`],
+    ['"PIN" con objeto', '{"PIN":{"v":1},"n":1}', `{"PIN":${REDACTED},"n":1}`],
+    ['"pin" negativo', '{"pin":-1,"n":1}', `{"pin":${REDACTED},"n":1}`],
+    ['"nip" con arreglo', '{"nip":[1,2],"n":1}', `{"nip":${REDACTED},"n":1}`],
+    ['\\"nip\\"', '{\\"nip\\":\\"1234\\"}', `{\\"nip\\":\\"${REDACTED}\\"}`],
+    ['%22pin%22', '%22pin%22%3A1234 x', `%22pin%22%3A${REDACTED} x`],
+    [
+      "'pin' =>",
+      "Map(1) { 'pin' => '1234' }",
+      `Map(1) { 'pin' => '${REDACTED}' }`,
+    ],
+    // FIX3: Cookie en texto libre.
+    ['Cookie', 'Cookie: abc9 x', `Cookie: ${REDACTED} x`],
+    [
+      'Cookie con pares',
+      'Cookie: a=b&c=1; d="e 9"; f=g== x',
+      `Cookie: ${REDACTED} x`,
+    ],
+    ['Cookie con & en el nombre', 'Cookie: a&b=9 x', `Cookie: ${REDACTED} x`],
+    [
+      'Cookie con , en el valor',
+      'Cookie: a=b,c9; d=9 x',
+      `Cookie: ${REDACTED} x`,
+    ],
+    [
+      'Set-Cookie con varias cookies',
+      'Set-Cookie: a=9; Expires=Wed, 09 Jun 2027 10:18:14 GMT; Secure, b=9; HttpOnly\nHost: h',
+      `Set-Cookie: ${REDACTED}\nHost: h`,
+    ],
+    [
+      'Cookie y otra frase',
+      'Cookie: abc9, falta b',
+      `Cookie: ${REDACTED}, falta b`,
+    ],
+    ['Cookie en query', '?cookie=abc9&p=2', `?cookie=${REDACTED}&p=2`],
+    [
+      'Cookie codificada',
+      'Cookie%3A%20a%3D9%3B%20b%3D9 x',
+      `Cookie%3A%20${REDACTED} x`,
+    ],
+    [
+      'cookie en JSON',
+      '{"cookie":"a=b; c=9","n":1}',
+      `{"cookie":"${REDACTED}","n":1}`,
+    ],
+    [
+      'cookies de util.inspect',
+      "{ cookies: { a: '9' } }",
+      `{ cookies: ${REDACTED} }`,
+    ],
+    ['cookieHeader', 'cookieHeader: a=9', `cookieHeader: ${REDACTED}`],
+    ['Cookie con ; de más', 'Cookie: a=b;; ;c=9 x', `Cookie: ${REDACTED} x`],
+    [
+      'Expires con un día de una cifra',
+      'Set-Cookie: a=b; Expires=Wed, 9 Jun 2027 10:18:14 GMT, c=9 x',
+      `Set-Cookie: ${REDACTED} x`,
+    ],
+    [
+      'util.inspect: acentos graves',
+      '{ secret: `it\'s "abc 9`, n: 1 }',
+      `{ secret: \`${REDACTED}\`, n: 1 }`,
+    ],
+    [
+      'rawHeaders con salto escrito',
+      '[\\n "authorization",\\n "ApiKey 9"]',
+      `[\\n "authorization",\\n "${REDACTED}"]`,
+    ],
+    [
+      'una cita que acaba tras la clave',
+      'usa `token:` para `x`',
+      `usa \`token:${REDACTED} para \`x\``,
+    ],
+    [
+      'authorization%5Fcode no lleva esquema',
+      'authorization%5Fcode=abc9 x',
+      `authorization%5Fcode=${REDACTED} x`,
+    ],
+    [
+      'la última clave de una ruta con :',
+      'token.token: abc9',
+      `token.token: ${REDACTED}`,
+    ],
   ])('redacta solo el fragmento: %s', (_name, input, expected) => {
     expect(redactText(input)).toBe(expected);
     expect(redactText(expected)).toBe(expected);
@@ -355,6 +579,20 @@ describe('redactText', () => {
     'Invalid login smtp://***@h.test:587',
     'at file:///app/node_modules/@nestjs/core/x.js:1:2',
     'redis://h.test:6379 avisa a a@b.test',
+    'pin: 1234 y nip: 1234 en una frase',
+    'falta el "pin": revisa el formulario',
+    'campos "nip", "pin" y "email"',
+    '{"snippet":"x","pinned":1,"spin":2}',
+    'falta la cabecera Cookie',
+    'CookieParser: no hay sesión',
+    'cookie.parser.js:12:5',
+    'token.a.b.c.d.e.service.js: sin permiso',
+    'campos ["password","email"]',
+    'cabecera "authorization", obligatoria',
+    "[ 'Host', 'h.test', 'Accept', '*/*' ]",
+    'invalid signature: se esperaba otra',
+    'usa el grant authorization_code',
+    "error: Foo { a: 'x' }",
   ])('no toca %p', (text) => {
     expect(redactText(text)).toBe(text);
   });
@@ -409,6 +647,19 @@ describe('redactText', () => {
     expect(out).not.toMatch(/secreto|sss/i);
     expect(out.startsWith(`${visible}password="${REDACTED}"`)).toBe(true);
   });
+
+  // FIX3, L-3: el tramo sin registrar empieza en el último corte, sea cual sea.
+  it.each(['<', '>', "'", '"', ' '])(
+    'lo anterior a %p se registra aunque el texto no se examine entero',
+    (cut) => {
+      const head = `password="${'x'.repeat(MAX_SCANNED_LENGTH - 100)}" visto${cut}`;
+      expect(redactText(head + 's'.repeat(500))).toMatch(
+        new RegExp(
+          `^password="\\[REDACTED\\]" visto${cut}…\\[truncado: \\d+ c`,
+        ),
+      );
+    },
+  );
 
   it('un único tramo sin examinar del todo deja solo la marca', () => {
     const size = MAX_SCANNED_LENGTH + 5;
@@ -487,6 +738,39 @@ describe('redactText', () => {
     ['authorization y comillas', fill('authorization: a b="')],
     ['authorization: bearer repetido', fill('authorization: bearer ')],
     ['bearer [ repetido', fill('bearer [')],
+    ['bearer%5B repetido', fill('bearer%5B')],
+    ['token y ruta larga', `token${fill('.a')}`],
+    ['token y corchetes', `token${fill('[a]')}`],
+    ['token y %5Ba%5D', `token${fill('%5Ba%5D')}`],
+    ['token.token- repetido', fill('token.token-')],
+    ['token y ruta con =', fill('token.a.b.c.d.e= ')],
+    ['authorization y ;', `authorization: a b=${fill(';c')}`],
+    ['authorization y ;c=', `authorization: a b=${fill(';c=')}`],
+    ['authorization y ; solos', `authorization: a b=${fill(';')}`],
+    ['authorization y %20', `authorization: a${fill('%20')}`],
+    ['authorization y +', `authorization: a${fill('+')}`],
+    ['authorization y guiones', `authorization: a b=c;${fill('a-')}`],
+    ['cookie: repetido', fill('cookie: ')],
+    ['cookie y pares', `cookie: ${fill('a=b; ')}`],
+    ['cookie y comas', `cookie: a=${fill('b,')}`],
+    ['cookie y espacios', `cookie: a=b${fill(' ')}`],
+    ['cookie y una palabra larga', `cookie: a=b,${fill('a')}`],
+    ["'cookie' y saltos escritos", `'cookie'${fill('\\n')}`],
+    ['cookie y ;', `cookie: a${fill(';')}`],
+    ['signature= repetido', fill('signature=')],
+    ['signature y barras', `signature=${fill('\\')}`],
+    ["'x- repetido", fill("'x-")],
+    ["'x-token repetido", `'x-${fill('token')}`],
+    ["'cookie' y espacios", `'cookie'${fill(' ')}`],
+    ["'cookie', repetido", fill("'cookie', ")],
+    ['"pin" y espacios', `"pin"${fill(' ')}`],
+    ['"pin": repetido', fill('"pin":')],
+    ['barras y comillas', `${fill('\\')}"pin"`],
+    ['secret: Foo repetido', fill('secret: Foo ')],
+    ['secret: y una palabra larga', `secret: ${fill('a')} {`],
+    ['secret: <Buffer', `secret: <Buffer ${fill('61 ')}`],
+    ['textos unidos con +', `secret: ${fill("'a' +\n")}`],
+    ['contrase y barras', `contrase${fill('\\')}`],
   ])('1 MiB adversarial en menos de 1 s: %s', (_name, text) => {
     // El límite es holgado porque una expresión catastrófica tarda muchos
     // segundos con 1 MiB, y el mejor de varios mide el algoritmo, no la carga de

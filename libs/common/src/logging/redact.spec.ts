@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import {
   LineBudget,
   MAX_ITEMS,
@@ -108,6 +109,13 @@ describe('redact', () => {
     'PINs',
     'contrasenia',
     'nuevaContrasenia',
+    // FIX3, L-2
+    'contrase%C3%B1a',
+    'CONTRASE%C3%91A',
+    'contrase%25C3%2591a',
+    'contrase%D1a',
+    'contrase\\u00d1a',
+    'authorization_code',
     // H-6
     'employeecurpnumber',
   ])('considera sensible la clave %p', (key) => {
@@ -229,6 +237,87 @@ describe('redact', () => {
       [`k ${REDACTED}`]: 1,
     });
     expect(input).toEqual(before);
+  });
+
+  // FIX3, L-2: cabeceras como nombre y valor alternos.
+  it('redacta el valor que sigue a una cabecera sensible en rawHeaders', () => {
+    const rawHeaders = [
+      ...['Host', 'h.test', 'authorization', 'ApiKey abc9'],
+      ...['Cookie', 'a=abc9', 'X-Auth-Token', 'abc9', 'apikey', 'abc9'],
+      ...['Accept', 'authorization', 'Connection', 'close'],
+    ];
+    const clean = [
+      ...['Host', 'h.test', 'authorization', REDACTED],
+      ...['Cookie', REDACTED, 'X-Auth-Token', REDACTED, 'apikey', REDACTED],
+      ...['Accept', 'authorization', 'Connection', 'close'],
+    ];
+    expect(redact({ req: { rawHeaders } })).toEqual({
+      req: { rawHeaders: clean },
+    });
+    for (const key of ['headers', 'raw_headers', 'responseHeaders']) {
+      expect(redact({ [key]: rawHeaders })).toEqual({ [key]: clean });
+    }
+    expect(rawHeaders[3]).toBe('ApiKey abc9');
+  });
+
+  it('redacta parejas [nombre, valor] y un arreglo de cabeceras sin clave', () => {
+    expect(
+      redact({
+        headers: [
+          ['api_key', 'abc9'],
+          ['accept', 'x'],
+        ],
+      }),
+    ).toEqual({
+      headers: [
+        ['api_key', REDACTED],
+        ['accept', 'x'],
+      ],
+    });
+    expect(redact(['Set-Cookie', ['a=abc9'], 'n', 1])).toEqual([
+      'Set-Cookie',
+      REDACTED,
+      'n',
+      1,
+    ]);
+  });
+
+  it('una lista de nombres de campo no es una lista de cabeceras', () => {
+    const fields = ['password', 'email', 1, 'x', 'host', 'cookie', 'accept'];
+    expect(redact({ fields, allowedHeaders: ['token', 'x'] })).toEqual({
+      fields,
+      allowedHeaders: ['token', 'x'],
+    });
+  });
+
+  // FIX3, L-1: con salidas reales, no escritas a mano.
+  it('no deja secretos en lo que escribe util.inspect', () => {
+    class Foo {
+      a = 'abc9';
+    }
+    const loop: Record<string, unknown> = { a: 'abc9' };
+    loop.self = loop;
+    const values: unknown[] = [
+      new Foo(),
+      new Map([['a', 'abc9']]),
+      new Set(['abc9']),
+      Object.assign(Object.create(null) as object, { a: 'abc9' }),
+      Object.assign(new Foo(), { [Symbol.toStringTag]: 'Tag' }),
+      loop,
+      ['abc9'],
+      Object.assign(() => 1, { a: 'abc9' }),
+      new Map([['a', new Foo()]]).entries(),
+      `${'x'.repeat(80)}\n${'y'.repeat(80)}\nabc9`,
+    ];
+    for (const secret of values) {
+      for (const compact of [3, false] as const) {
+        const text = inspect({ secret, n: 'visto' }, { compact, depth: 5 });
+        expect(text).toContain('abc9');
+        const out = redact(text);
+        expect(out).not.toContain('abc9');
+        expect(out).toContain("n: 'visto'");
+      }
+    }
   });
 
   it('no pierde valores si dos claves quedan iguales al redactarlas', () => {
